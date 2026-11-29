@@ -360,12 +360,10 @@ WebDAV 没有服务端设备管理；要阻止旧设备继续同步，请修改 
     <string name="trash_menu">最近删除</string>
     <string name="android_device_name">Android 设备</string>
     <string name="sync_loading">正在读取同步配置…</string>
-    <string name="sync_unpaired">尚未连接 · 点击这里配对</string>
     <string name="sync_unpaired_short">尚未连接</string>
     <string name="sync_ready">已连接 · 等待同步</string>
     <string name="sync_running">正在同步…</string>
     <string name="sync_succeeded">同步完成 · 上传 %1$d，下载 %2$d</string>
-    <string name="sync_failed_short">同步失败 · 查看</string>
     <string name="pairing_claiming">正在配对，请保持网络连接…</string>
     <string name="pairing_verify_message">请确认两台设备显示相同的六位核对码。配对码 5 分钟内有效（约剩 %1$d 分钟）。</string>
     <string name="pairing_saving">配对已确认，正在安全保存同步密钥…</string>

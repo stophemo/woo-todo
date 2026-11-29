@@ -44,7 +44,6 @@ import com.wootodo.domain.TaskStatus
 import com.wootodo.reminder.ReminderPreferences
 import com.wootodo.reminder.ReminderScheduler
 import com.wootodo.reminder.ReminderSettings
-import com.wootodo.sync.SyncRuntimeState
 import com.wootodo.update.AppUpdateCheckResult
 import com.wootodo.update.AppUpdateEvent
 import com.wootodo.update.AppUpdatePolicy
@@ -66,7 +65,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var taskList: RecyclerView
     private lateinit var emptyView: TextView
     private lateinit var emptyState: View
-    private lateinit var syncStatus: TextView
     private lateinit var screenTitle: TextView
     private lateinit var dayCounterText: TextView
     private lateinit var titleEditHint: View
@@ -123,7 +121,6 @@ class MainActivity : AppCompatActivity() {
         taskList = findViewById(R.id.task_list)
         emptyView = findViewById(R.id.empty_view)
         emptyState = findViewById(R.id.empty_state)
-        syncStatus = findViewById(R.id.sync_status)
         screenTitle = findViewById(R.id.screen_title)
         dayCounterText = findViewById(R.id.day_counter_text)
         titleEditHint = findViewById(R.id.title_edit_hint)
@@ -131,7 +128,6 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.title_area).setOnClickListener {
             showDayCounterSettings()
         }
-        syncStatus.enableReadOnlyTextSelection()
         dayCounterText.enableReadOnlyTextSelection()
 
         taskAdapter = TaskAdapter(
@@ -160,23 +156,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.reminder_settings_button).setOnClickListener { anchor ->
             showMoreMenu(anchor)
         }
-        // 同步状态行和“更多 → 跨设备”都进入同一个设置页。
-        syncStatus.setOnClickListener { openCrossDeviceSettings() }
-        // 凭据在 Application 的后台初始化中读取；先按当前快照渲染，避免启动窗口仍可点击。
-        renderSyncState((application as WooTodoApplication).syncRuntime.state.value)
-
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch {
-                    combine(viewModel.sections, viewModel.categories) { sections, categories ->
-                        sections to categories
-                    }.collect { (sections, categories) ->
-                        taskAdapter.submitSections(sections, categories)
-                        emptyState.isVisible = sections.isEmpty()
-                    }
-                }
-                launch {
-                    (application as WooTodoApplication).syncRuntime.state.collect(::renderSyncState)
+                combine(viewModel.sections, viewModel.categories) { sections, categories ->
+                    sections to categories
+                }.collect { (sections, categories) ->
+                    taskAdapter.submitSections(sections, categories)
+                    emptyState.isVisible = sections.isEmpty()
                 }
             }
         }
@@ -804,22 +790,6 @@ class MainActivity : AppCompatActivity() {
     private fun currentVersionLabel(): String = BuildConfig.VERSION_NAME.let { version ->
         if (version.startsWith("v", ignoreCase = true)) version else "v$version"
     }
-
-    private fun renderSyncState(state: SyncRuntimeState) {
-        syncStatus.text = when (state) {
-            SyncRuntimeState.Loading -> getString(R.string.sync_loading)
-            SyncRuntimeState.Unpaired -> getString(R.string.sync_unpaired)
-            SyncRuntimeState.Idle -> getString(R.string.sync_ready)
-            SyncRuntimeState.Running -> getString(R.string.sync_running)
-            is SyncRuntimeState.Succeeded -> getString(
-                R.string.sync_succeeded,
-                state.summary.pushed,
-                state.summary.pulled,
-            )
-            is SyncRuntimeState.Failed -> getString(R.string.sync_failed_short)
-        }
-    }
-
 
     private fun AlertDialog.enableMessageSelection(): AlertDialog = apply {
         findViewById<TextView>(android.R.id.message)?.enableReadOnlyTextSelection()

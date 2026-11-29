@@ -4,7 +4,18 @@
 
 ## 安装
 
-下载 DMG 后打开，把 `Woo Todo.app` 拖到“应用程序”，再从“应用程序”启动。ZIP 只用于 Sparkle 自动更新，不需要手动解压。当前为 ad-hoc 签名且未做 Apple 公证，首次打开如果被拦截，请在“系统设置 → 隐私与安全性”中允许，或右键应用选择“打开”。
+下载 DMG 后打开，把 `Woo Todo.app` 拖到“应用程序”，再从“应用程序”启动。DMG 同时用于手动安装和 Sparkle 自动更新。
+
+当前为 ad-hoc 签名且未做 Apple 公证。
+
+如果已拖入“应用程序”目录，执行：
+
+```bash
+xattr -cr "/Applications/Woo Todo.app"
+open "/Applications/Woo Todo.app"
+```
+
+也可以在 Finder 中右键应用图标，选择“打开”，或在“系统设置 → 隐私与安全性”中点击“仍要打开”。
 
 ## 当前能力
 

@@ -61,6 +61,8 @@ struct MainWindowView: View {
     var body: some View {
         NavigationSplitView {
             sidebar
+                // 默认侧栏宽度需容纳日期标题与农历行，过窄会导致文字截断和行内错位。
+                .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 300)
         } detail: {
             detail
                 .background(Color(nsColor: .windowBackgroundColor))

@@ -1,9 +1,11 @@
 package com.wootodo
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Bundle
 import android.util.Log
 import com.wootodo.data.LegacyTaskDateMigration
 import com.wootodo.data.SQLiteTaskStore
@@ -15,6 +17,7 @@ import com.wootodo.reminder.ReminderScheduler
 import com.wootodo.reminder.TaskReminderScheduler
 import com.wootodo.sync.AndroidWebDavCredentialsStore
 import com.wootodo.sync.AutomaticSyncRequestGate
+import com.wootodo.sync.ForegroundSyncGate
 import com.wootodo.sync.JoinLocalDataReset
 import com.wootodo.sync.LegacySyncNotice
 import com.wootodo.sync.SQLiteSyncStore
@@ -54,6 +57,7 @@ import kotlinx.coroutines.withContext
 class WooTodoApplication : Application() {
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val automaticSyncGate = AutomaticSyncRequestGate()
+    private val foregroundSyncGate = ForegroundSyncGate()
     private var mutationSyncJob: Job? = null
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -477,10 +481,6 @@ class WooTodoApplication : Application() {
         }
     }
 
-    fun notifyAppForegrounded() {
-        requestAutomaticSync()
-    }
-
     private fun requestNetworkRestoredSync() {
         requestAutomaticSync(replacePendingJob = true)
     }
@@ -553,6 +553,23 @@ class WooTodoApplication : Application() {
         NotificationHelper.createChannel(this)
         ReminderScheduler.schedule(this)
         migrateLegacyTaskDatesIfNeeded()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                if (foregroundSyncGate.onActivityStarted()) {
+                    requestAutomaticSync()
+                }
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                foregroundSyncGate.onActivityStopped()
+            }
+
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
         getSystemService(ConnectivityManager::class.java)
             ?.registerDefaultNetworkCallback(networkCallback)
         applicationScope.launch {

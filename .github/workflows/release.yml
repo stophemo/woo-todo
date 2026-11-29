@@ -32,35 +32,8 @@ jobs:
         run: |
           set -euo pipefail
           NOTES_FILE=".github/release-notes/${GITHUB_REF_NAME}.md"
-
-          validate_notes() {
-            local file="$1"
-            test -s "$file"
-
-            local first_line
-            first_line="$(awk 'NF { print; exit }' "$file")"
-            if [[ "$first_line" != "## 功能变更" && "$first_line" != "## 问题修复" ]]; then
-              echo "发布说明必须直接以“功能变更”或“问题修复”开头：$file" >&2
-              exit 1
-            fi
-
-            if ! grep -Eq '^## (功能变更|问题修复)$' "$file"; then
-              echo "发布说明缺少功能变更或问题修复：$file" >&2
-              exit 1
-            fi
-
-            if ! awk '
-              /^#/ && $0 != "## 功能变更" && $0 != "## 问题修复" {
-                print "发布说明包含无关或重复标题：" $0 > "/dev/stderr"
-                invalid = 1
-              }
-              END { exit invalid }
-            ' "$file"; then
-              exit 1
-            fi
-          }
-
-          validate_notes "$NOTES_FILE"
+          test -s "$NOTES_FILE"
+          grep -q '[^[:space:]]' "$NOTES_FILE"
 
   android:
     name: 构建 Android 正式安装包
@@ -143,7 +116,7 @@ jobs:
         run: rm -f "$ANDROID_SIGNING_STORE_FILE"
 
   macos:
-    name: 构建 macOS Apple Silicon DMG/ZIP
+    name: 构建 macOS Apple Silicon DMG
     needs: validate-tag
     runs-on: macos-15
     timeout-minutes: 30
@@ -200,12 +173,10 @@ jobs:
           fi
           VERSION="$SOURCE_VERSION"
           MARKETING_VERSION="$VERSION" BUILD_NUMBER="$GITHUB_RUN_NUMBER" \
-            ./macos/scripts/package-app.sh --zip --dmg
+            ./macos/scripts/package-app.sh --dmg
           APP="macos/dist/Woo Todo.app"
-          ZIP="macos/dist/Woo Todo-$VERSION-macos.zip"
           DMG="macos/dist/Woo Todo-$VERSION-macos.dmg"
           test -d "$APP"
-          test -f "$ZIP"
           test -f "$DMG"
           test "$(lipo -archs "$APP/Contents/MacOS/woo-todo-mac")" = "arm64"
           otool -l "$APP/Contents/MacOS/woo-todo-mac" | \
@@ -222,10 +193,8 @@ jobs:
           hdiutil detach "$DMG_MOUNT" >/dev/null
           mkdir -p release
           if [[ "${{ github.event_name }}" == "push" ]]; then
-            mv "$ZIP" "release/Woo-Todo-${GITHUB_REF_NAME}-macos-arm64.zip"
             mv "$DMG" "release/Woo-Todo-${GITHUB_REF_NAME}-macos-arm64.dmg"
           else
-            mv "$ZIP" "release/Woo-Todo-macos-arm64.zip"
             mv "$DMG" "release/Woo-Todo-macos-arm64.dmg"
           fi
 
@@ -234,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SPARKLE_ED25519_PRIVATE_KEY"
-          ARCHIVE="Woo-Todo-${GITHUB_REF_NAME}-macos-arm64.zip"
+          ARCHIVE="Woo-Todo-${GITHUB_REF_NAME}-macos-arm64.dmg"
           APPCAST_DIR="$RUNNER_TEMP/woo-todo-appcast"
           mkdir -p "$APPCAST_DIR"
           cp "release/$ARCHIVE" "$APPCAST_DIR/$ARCHIVE"
@@ -257,7 +226,6 @@ jobs:
         with:
           name: macos-release
           path: |
-            release/*.zip
             release/*.dmg
             release/appcast.xml
           if-no-files-found: error
@@ -382,12 +350,12 @@ jobs:
           name: windows-release
           path: release
 
-      - name: 生成 SHA-256 校验文件
+      - name: 校验发布资产
         run: |
           set -euo pipefail
           cd release
           test "$(find . -maxdepth 1 -type f -name '*.apk' | wc -l | tr -d ' ')" = "1"
-          test "$(find . -maxdepth 1 -type f -name '*macos-arm64.zip' | wc -l | tr -d ' ')" = "1"
+          test "$(find . -maxdepth 1 -type f -name '*macos-arm64.zip' | wc -l | tr -d ' ')" = "0"
           test "$(find . -maxdepth 1 -type f -name '*macos-arm64.dmg' | wc -l | tr -d ' ')" = "1"
           WINDOWS_ZIPS="$(find . -maxdepth 1 -type f -name '*windows-x64.zip' | wc -l | tr -d ' ')"
           if [[ "${{ vars.RELEASE_INCLUDE_WINDOWS }}" == "true" ]]; then
@@ -395,16 +363,31 @@ jobs:
           else
             test "$WINDOWS_ZIPS" = "0"
           fi
-          test "$(find . -maxdepth 1 -type f -name '*.zip' | wc -l | tr -d ' ')" = "$((1 + WINDOWS_ZIPS))"
+          test "$(find . -maxdepth 1 -type f -name '*.zip' | wc -l | tr -d ' ')" = "$WINDOWS_ZIPS"
           test -z "$(find . -maxdepth 1 -type f \( -iname '*preview*' -o -iname '*experimental*' \) -print -quit)"
-          shasum -a 256 ./*.apk ./*.zip ./*.dmg > SHA256SUMS.txt
+
+      - name: 生成完整发布说明
+        shell: bash
+        env:
+          INCLUDE_WINDOWS: ${{ vars.RELEASE_INCLUDE_WINDOWS }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE=".github/release-notes/${GITHUB_REF_NAME}.md"
+          test -s "$NOTES_FILE"
+          bash .github/scripts/render-release-notes.sh \
+            "$GITHUB_REF_NAME" \
+            "$NOTES_FILE" \
+            "$RUNNER_TEMP/release-notes.md" \
+            "${INCLUDE_WINDOWS:-false}"
+          grep -Fq '## 安装' "$RUNNER_TEMP/release-notes.md"
+          grep -Fq '### macOS 安装说明' "$RUNNER_TEMP/release-notes.md"
 
       - name: 发布产物
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          NOTES_FILE=".github/release-notes/${GITHUB_REF_NAME}.md"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           test -s "$NOTES_FILE"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/* --clobber

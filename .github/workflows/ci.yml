@@ -88,7 +88,7 @@ jobs:
       - name: 组装并验证 Sparkle 应用包
         run: |
           set -euo pipefail
-          ./macos/scripts/package-app.sh --zip
+          ./macos/scripts/package-app.sh --dmg
           APP="macos/dist/Woo Todo.app"
           test -d "$APP/Contents/Frameworks/Sparkle.framework"
           otool -L "$APP/Contents/MacOS/woo-todo-mac" | \
@@ -102,7 +102,9 @@ jobs:
             2>/dev/null | grep -F 'org.sparkle-project.Sparkle.Autoupdate'
           codesign --verify --deep --strict --verbose=2 "$APP"
           VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos/Resources/Info.plist)"
-          test -f "macos/dist/Woo Todo-$VERSION-macos.zip"
+          DMG="macos/dist/Woo Todo-$VERSION-macos.dmg"
+          test -f "$DMG"
+          hdiutil verify "$DMG"
 
   windows:
     name: Windows 正式版测试与打包验证

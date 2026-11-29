@@ -207,7 +207,6 @@ class MainActivity : AppCompatActivity() {
         viewModel.refresh()
         renderDayCounter()
         (application as WooTodoApplication).settleRecurringTasksAsync()
-        (application as WooTodoApplication).notifyAppForegrounded()
     }
 
     override fun onStart() {

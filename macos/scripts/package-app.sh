@@ -4,14 +4,13 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-用法：package-app.sh [--zip] [--dmg]
+用法：package-app.sh [--dmg]
 
 构建 Release SwiftPM 可执行文件，组装并签名：
   dist/Woo Todo.app
 
 选项：
-  --zip    同时生成便于 Sparkle 自动更新的 zip 包
-  --dmg    同时生成可拖拽安装的 dmg 磁盘映像
+  --dmg    同时生成可拖拽安装、也供 Sparkle 自动更新使用的 dmg 磁盘映像
   --help   显示本帮助
 
 可选环境变量：
@@ -40,13 +39,9 @@ has_framework_rpath() {
         | /usr/bin/grep -Fxq '@executable_path/../Frameworks'
 }
 
-CREATE_ZIP=0
 CREATE_DMG=0
 while (( $# > 0 )); do
     case "$1" in
-        --zip)
-            CREATE_ZIP=1
-            ;;
         --dmg)
             CREATE_DMG=1
             ;;
@@ -208,20 +203,6 @@ rm -rf -- "$APP_BUNDLE"
 mv -- "$STAGED_APP" "$APP_BUNDLE"
 
 printf 'App 已生成：%s\n' "$APP_BUNDLE"
-
-if (( CREATE_ZIP == 1 )); then
-    ZIP_PATH="$DIST_DIR/$APP_NAME-$MARKETING_VERSION-macos.zip"
-    rm -f -- "$ZIP_PATH"
-    printf '正在生成 zip…\n'
-    /usr/bin/ditto \
-        -c \
-        -k \
-        --sequesterRsrc \
-        --keepParent \
-        "$APP_BUNDLE" \
-        "$ZIP_PATH"
-    printf 'zip 已生成：%s\n' "$ZIP_PATH"
-fi
 
 if (( CREATE_DMG == 1 )); then
     DMG_PATH="$DIST_DIR/$APP_NAME-$MARKETING_VERSION-macos.dmg"

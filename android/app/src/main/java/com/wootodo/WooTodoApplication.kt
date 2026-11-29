@@ -22,8 +22,10 @@ import com.wootodo.sync.JoinLocalDataReset
 import com.wootodo.sync.LegacySyncNotice
 import com.wootodo.sync.SQLiteSyncStore
 import com.wootodo.sync.SyncBindingConflictException
+import com.wootodo.sync.SyncDiagnostics
 import com.wootodo.sync.SyncExecutionResult
 import com.wootodo.sync.SyncJobScheduler
+import com.wootodo.sync.SyncRequestMetrics
 import com.wootodo.sync.SyncRunner
 import com.wootodo.sync.SyncRuntime
 import com.wootodo.sync.SyncRuntimeState
@@ -109,8 +111,9 @@ class WooTodoApplication : Application() {
     private fun webDavDeviceDirectory(
         account: WebDavAccount,
         identity: WebDavIdentity,
+        metrics: SyncRequestMetrics? = null,
     ): WebDavDeviceDirectory = WebDavDeviceDirectory(
-        transport = WebDavClient(account),
+        transport = WebDavClient(account, metrics = metrics),
         identity = identity,
     )
 
@@ -119,8 +122,9 @@ class WooTodoApplication : Application() {
         account: WebDavAccount,
         identity: WebDavIdentity,
         name: String = DeviceName.current(this),
+        metrics: SyncRequestMetrics? = null,
     ): Boolean = runCatching {
-        webDavDeviceDirectory(account, identity).writeHeartbeat(
+        webDavDeviceDirectory(account, identity, metrics).writeHeartbeat(
             name = name,
             appVersion = BuildConfig.VERSION_NAME,
         )
@@ -133,10 +137,14 @@ class WooTodoApplication : Application() {
     }
 
     /** 心跳只用于设备列表展示，每轮同步都写会白白多出 4 个 WebDAV 请求。 */
-    private fun writeWebDavHeartbeatIfDue(account: WebDavAccount, identity: WebDavIdentity) {
+    private fun writeWebDavHeartbeatIfDue(
+        account: WebDavAccount,
+        identity: WebDavIdentity,
+        metrics: SyncRequestMetrics? = null,
+    ) {
         val now = System.currentTimeMillis()
         if (now - syncStatusPreferences.lastHeartbeatAt() < HEARTBEAT_INTERVAL_MILLIS) return
-        if (writeWebDavHeartbeat(account, identity)) {
+        if (writeWebDavHeartbeat(account, identity, metrics = metrics)) {
             syncStatusPreferences.recordHeartbeat(now)
         }
     }
@@ -169,15 +177,17 @@ class WooTodoApplication : Application() {
                     .maximumLamport(credentials.vaultId),
             )
         }
+        val metrics = SyncRequestMetrics()
         return SyncRunner(
             WebDavSyncRunner(
-                transport = WebDavClient(credentials.account),
+                transport = WebDavClient(credentials.account, metrics = metrics),
                 identity = credentials.identity,
                 outbox = syncStore,
                 local = syncStore,
                 onSynchronized = {
-                    writeWebDavHeartbeatIfDue(credentials.account, credentials.identity)
+                    writeWebDavHeartbeatIfDue(credentials.account, credentials.identity, metrics)
                 },
+                metrics = metrics,
             )::synchronize,
         )
     }
@@ -311,7 +321,7 @@ class WooTodoApplication : Application() {
             SyncJobScheduler.ensurePeriodic(this@WooTodoApplication)
             SyncJobScheduler.enqueueImmediate(this@WooTodoApplication)
         }
-        applicationScope.launch { syncRuntime.synchronize() }
+        applicationScope.launch { syncRuntime.synchronize(trigger = "initial") }
         return checkNotNull(createdIdentity)
     }
 
@@ -376,7 +386,7 @@ class WooTodoApplication : Application() {
             SyncJobScheduler.ensurePeriodic(this@WooTodoApplication)
             SyncJobScheduler.enqueueImmediate(this@WooTodoApplication)
         }
-        applicationScope.launch { syncRuntime.synchronize() }
+        applicationScope.launch { syncRuntime.synchronize(trigger = "initial") }
     }
 
     /** 只在网络互斥锁内调用；调用方负责保存身份与失败回滚。 */
@@ -455,7 +465,7 @@ class WooTodoApplication : Application() {
     }
 
     suspend fun synchronizeManually(): SyncExecutionResult {
-        val result = syncRuntime.synchronize()
+        val result = syncRuntime.synchronize(trigger = "manual")
         val needsAnotherRun = when (result) {
             is SyncExecutionResult.Failed -> result.retryable
             is SyncExecutionResult.Succeeded -> result.summary.moreWork
@@ -477,21 +487,24 @@ class WooTodoApplication : Application() {
         mutationSyncJob?.cancel()
         mutationSyncJob = applicationScope.launch {
             delay(LOCAL_MUTATION_SYNC_DEBOUNCE_MILLIS)
-            requestAutomaticSync()
+            requestAutomaticSync(trigger = "localChange")
         }
     }
 
     private fun requestNetworkRestoredSync() {
-        requestAutomaticSync(replacePendingJob = true)
+        requestAutomaticSync(replacePendingJob = true, trigger = "network")
     }
 
-    private fun requestAutomaticSync(replacePendingJob: Boolean = false) {
-        if (!automaticSyncGate.request(replacePendingJob)) return
+    private fun requestAutomaticSync(
+        replacePendingJob: Boolean = false,
+        trigger: String = "automatic",
+    ) {
+        if (!automaticSyncGate.request(replacePendingJob, trigger)) return
         applicationScope.launch {
             while (true) {
                 val request = automaticSyncGate.takeNext() ?: break
                 try {
-                    synchronizeAutomatically(request.replacePendingJob)
+                    synchronizeAutomatically(request.replacePendingJob, request.trigger)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -501,7 +514,10 @@ class WooTodoApplication : Application() {
         }
     }
 
-    private suspend fun synchronizeAutomatically(replacePendingJob: Boolean = false) {
+    private suspend fun synchronizeAutomatically(
+        replacePendingJob: Boolean = false,
+        trigger: String = "automatic",
+    ) {
         val configured = runCatching { activeSyncConfigured() }.getOrDefault(false)
         syncRuntime.refreshConfiguration(configured)
         if (!configured) {
@@ -510,7 +526,7 @@ class WooTodoApplication : Application() {
         }
         SyncJobScheduler.ensurePeriodic(this)
         SyncJobScheduler.enqueueImmediate(this, replaceExisting = replacePendingJob)
-        when (val result = syncRuntime.synchronize()) {
+        when (val result = syncRuntime.synchronize(trigger)) {
             is SyncExecutionResult.Failed -> {
                 if (!result.retryable) SyncJobScheduler.cancelImmediate(this)
             }
@@ -550,13 +566,14 @@ class WooTodoApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        SyncDiagnostics.init(this)
         NotificationHelper.createChannel(this)
         ReminderScheduler.schedule(this)
         migrateLegacyTaskDatesIfNeeded()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 if (foregroundSyncGate.onActivityStarted()) {
-                    requestAutomaticSync()
+                    requestAutomaticSync(trigger = "foreground")
                 }
             }
 

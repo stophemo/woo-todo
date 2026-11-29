@@ -170,6 +170,8 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
     private let session: URLSession
     private let baseURL: URL
     private let retryDelaysNanoseconds: [UInt64]
+    /// 同一轮同步共享的请求计数；由 WebDavSyncRunner 在开始时重置。
+    internal var requestMetrics: SyncRequestMetrics?
     private let retrySleep: RetrySleep
     private let ensuredCollections = EnsuredCollectionCache()
 
@@ -679,6 +681,8 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
         var retryIndex = 0
         while true {
             try Task.checkCancellation()
+            let isRetry = retryIndex > 0
+            let requestBytes = body?.count ?? 0
             do {
                 let (data, response) = try await session.data(
                     for: request,
@@ -687,6 +691,13 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
                 guard let http = response as? HTTPURLResponse else {
                     throw WebDavError.invalidResponse
                 }
+                requestMetrics?.record(
+                    method: method,
+                    status: http.statusCode,
+                    requestBytes: requestBytes,
+                    responseBytes: data.count,
+                    retry: isRetry
+                )
                 if accepted.contains(http.statusCode) {
                     return (data, http.statusCode)
                 }
@@ -700,6 +711,13 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
                 if error.code == .cancelled || Task.isCancelled {
                     throw CancellationError()
                 }
+                requestMetrics?.record(
+                    method: method,
+                    status: nil,
+                    requestBytes: requestBytes,
+                    responseBytes: 0,
+                    retry: isRetry
+                )
                 guard Self.retryableURLErrorCodes.contains(error.code),
                       retryIndex < retryDelaysNanoseconds.count else {
                     throw WebDavError.transport(error.localizedDescription)
@@ -707,6 +725,13 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
             } catch let error as WebDavError {
                 throw error
             } catch {
+                requestMetrics?.record(
+                    method: method,
+                    status: nil,
+                    requestBytes: requestBytes,
+                    responseBytes: 0,
+                    retry: isRetry
+                )
                 guard retryIndex < retryDelaysNanoseconds.count else {
                     throw WebDavError.transport(error.localizedDescription)
                 }
@@ -737,14 +762,41 @@ public final class WebDavSyncRunner: @unchecked Sendable {
     private let client: WebDavClient
     private let outbox: any SyncOutbox
     private let local: any WebDavLocalApplying
+    let requestMetrics = SyncRequestMetrics()
 
     public init(client: WebDavClient, outbox: any SyncOutbox, local: any WebDavLocalApplying) {
         self.client = client
         self.outbox = outbox
         self.local = local
+        client.requestMetrics = requestMetrics
     }
 
-    public func synchronize() async throws -> SyncRunSummary {
+    /// 诊断日志只记录请求方法、状态、耗时和重试次数，不记录任务正文或同步密钥。
+    public func synchronize(trigger: String = "unknown") async throws -> SyncRunSummary {
+        requestMetrics.reset()
+        let startedAt = Date()
+        var summary: SyncRunSummary?
+        var failure: Error?
+        defer {
+            SyncDiagnostics.record(
+                trigger: trigger,
+                duration: Date().timeIntervalSince(startedAt),
+                summary: summary,
+                error: failure,
+                metrics: requestMetrics.snapshot()
+            )
+        }
+        do {
+            let result = try await run()
+            summary = result
+            return result
+        } catch {
+            failure = error
+            throw error
+        }
+    }
+
+    private func run() async throws -> SyncRunSummary {
         guard let identity = client.identity else {
             throw WebDavError.invalidCredentials
         }

@@ -122,18 +122,27 @@ class SyncRuntimeTest {
     fun `自动同步请求跨周期合并并保留网络恢复优先级`() {
         val gate = AutomaticSyncRequestGate()
 
-        assertTrue(gate.request(replacePendingJob = false))
-        assertFalse(gate.request(replacePendingJob = false))
-        assertFalse(gate.request(replacePendingJob = true))
-        assertEquals(AutomaticSyncRequest(replacePendingJob = true), gate.takeNext())
+        assertTrue(gate.request(replacePendingJob = false, trigger = "foreground"))
+        assertFalse(gate.request(replacePendingJob = false, trigger = "localChange"))
+        assertFalse(gate.request(replacePendingJob = true, trigger = "network"))
+        assertEquals(
+            AutomaticSyncRequest(replacePendingJob = true, trigger = "network"),
+            gate.takeNext(),
+        )
 
-        assertFalse(gate.request(replacePendingJob = false))
-        assertFalse(gate.request(replacePendingJob = true))
-        assertEquals(AutomaticSyncRequest(replacePendingJob = true), gate.takeNext())
+        assertFalse(gate.request(replacePendingJob = false, trigger = "foreground"))
+        assertFalse(gate.request(replacePendingJob = true, trigger = "network"))
+        assertEquals(
+            AutomaticSyncRequest(replacePendingJob = true, trigger = "network"),
+            gate.takeNext(),
+        )
         assertEquals(null, gate.takeNext())
 
-        assertTrue(gate.request(replacePendingJob = false))
-        assertEquals(AutomaticSyncRequest(replacePendingJob = false), gate.takeNext())
+        assertTrue(gate.request(replacePendingJob = false, trigger = "localChange"))
+        assertEquals(
+            AutomaticSyncRequest(replacePendingJob = false, trigger = "localChange"),
+            gate.takeNext(),
+        )
         assertEquals(null, gate.takeNext())
     }
 

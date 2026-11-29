@@ -279,6 +279,9 @@
     <string name="cross_device_paste_sync">粘贴同步信息</string>
     <string name="cross_device_scan_sync_short">扫码同步</string>
     <string name="cross_device_sync_now">立即同步</string>
+    <string name="cross_device_copy_sync_log">复制同步日志</string>
+    <string name="sync_diagnostics_empty">暂无同步日志</string>
+    <string name="sync_diagnostics_copied">已复制 %1$d 行同步日志</string>
     <string name="cross_device_sync_running">同步中…</string>
     <string name="cross_device_last_sync">上次同步：%1$s</string>
     <string name="cross_device_sync_done">同步完成</string>

@@ -320,6 +320,13 @@
                             android:layout_marginStart="8dp"
                             android:text="@string/cross_device_scan_sync_short" />
                     </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/space_sync_diagnostics"
+                        style="@style/Widget.Material3.Button.TextButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/cross_device_copy_sync_log" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 

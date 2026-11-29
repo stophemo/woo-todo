@@ -46,17 +46,20 @@ data class SyncFailureDescription(
 
 internal data class AutomaticSyncRequest(
     val replacePendingJob: Boolean,
+    val trigger: String,
 )
 
 internal class AutomaticSyncRequestGate {
     private var draining = false
     private var pending = false
     private var replacePendingJob = false
+    private var trigger = "automatic"
 
     @Synchronized
-    fun request(replacePendingJob: Boolean): Boolean {
+    fun request(replacePendingJob: Boolean, trigger: String = "automatic"): Boolean {
         pending = true
         this.replacePendingJob = this.replacePendingJob || replacePendingJob
+        this.trigger = trigger
         if (draining) return false
         draining = true
         return true
@@ -68,9 +71,10 @@ internal class AutomaticSyncRequestGate {
             draining = false
             return null
         }
-        val request = AutomaticSyncRequest(replacePendingJob)
+        val request = AutomaticSyncRequest(replacePendingJob, trigger)
         pending = false
         replacePendingJob = false
+        trigger = "automatic"
         return request
     }
 }
@@ -163,27 +167,32 @@ class SyncRuntime(
     suspend fun <T> withExclusiveConfiguration(block: suspend () -> T): T =
         mutex.withLock { block() }
 
-    suspend fun synchronize(): SyncExecutionResult = mutex.withLock {
-        val runner = try {
-            withContext(ioDispatcher) { runnerFactory() }
-        } catch (error: Exception) {
-            return@withLock recordFailure(error)
-        }
-        if (runner == null) {
-            mutableState.value = SyncRuntimeState.Unpaired
-            return@withLock SyncExecutionResult.NotConfigured
-        }
-
-        mutableState.value = SyncRuntimeState.Running
+    suspend fun synchronize(trigger: String = "automatic"): SyncExecutionResult = mutex.withLock {
+        SyncDiagnostics.begin(trigger)
         try {
-            val summary = withContext(ioDispatcher) { runner.synchronize() }
-            mutableState.value = SyncRuntimeState.Succeeded(summary, clockMillis())
-            SyncExecutionResult.Succeeded(summary)
-        } catch (error: CancellationException) {
-            mutableState.value = SyncRuntimeState.Idle
-            throw error
-        } catch (error: Exception) {
-            recordFailure(error)
+            val runner = try {
+                withContext(ioDispatcher) { runnerFactory() }
+            } catch (error: Exception) {
+                return@withLock recordFailure(error)
+            }
+            if (runner == null) {
+                mutableState.value = SyncRuntimeState.Unpaired
+                return@withLock SyncExecutionResult.NotConfigured
+            }
+
+            mutableState.value = SyncRuntimeState.Running
+            try {
+                val summary = withContext(ioDispatcher) { runner.synchronize() }
+                mutableState.value = SyncRuntimeState.Succeeded(summary, clockMillis())
+                SyncExecutionResult.Succeeded(summary)
+            } catch (error: CancellationException) {
+                mutableState.value = SyncRuntimeState.Idle
+                throw error
+            } catch (error: Exception) {
+                recordFailure(error)
+            }
+        } finally {
+            SyncDiagnostics.end()
         }
     }
 

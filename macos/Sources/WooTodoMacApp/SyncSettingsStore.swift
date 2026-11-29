@@ -848,7 +848,7 @@ final class SyncSettingsStore: ObservableObject {
             }
             logger.debug("开始 WebDAV 同步，触发原因：\(activeTrigger.rawValue, privacy: .public)")
             do {
-                let summary = try await runner.synchronize()
+                let summary = try await runner.synchronize(trigger: activeTrigger.rawValue)
                 lastRunSummary = summary
                 let successfulAt = Date()
                 defaults.set(

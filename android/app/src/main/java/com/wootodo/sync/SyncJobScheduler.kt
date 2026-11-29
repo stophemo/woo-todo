@@ -57,6 +57,13 @@ object SyncJobScheduler {
         context.getSystemService(JobScheduler::class.java).cancel(IMMEDIATE_JOB_ID)
     }
 
+    /** 诊断日志里区分周期任务与即时任务。 */
+    internal fun triggerFor(jobId: Int): String = when (jobId) {
+        PERIODIC_JOB_ID -> "periodic"
+        IMMEDIATE_JOB_ID -> "immediate"
+        else -> "job"
+    }
+
     fun cancel(context: Context) {
         context.getSystemService(JobScheduler::class.java).apply {
             cancel(IMMEDIATE_JOB_ID)
@@ -141,7 +148,7 @@ class SyncJobService : JobService() {
         val runtime = (application as WooTodoApplication).syncRuntime
         runningJobs.remove(params.jobId)?.cancel()
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            val result = runtime.synchronize()
+            val result = runtime.synchronize(trigger = SyncJobScheduler.triggerFor(params.jobId))
             // 还有积压时不走失败退避：直接排一个新的即时任务继续推送，避免退避累积成几小时。
             val moreWork = (result as? SyncExecutionResult.Succeeded)?.summary?.moreWork == true
             if (moreWork) SyncJobScheduler.enqueueImmediate(this@SyncJobService)

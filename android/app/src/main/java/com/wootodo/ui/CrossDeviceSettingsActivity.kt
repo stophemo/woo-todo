@@ -42,6 +42,7 @@ import com.wootodo.sync.JoinPolicyChoice
 import com.wootodo.sync.JoinPolicyDecider
 import com.wootodo.sync.JoinPreparation
 import com.wootodo.sync.JoinPreparationResult
+import com.wootodo.sync.SyncDiagnostics
 import com.wootodo.sync.SyncExecutionResult
 import com.wootodo.sync.SyncRuntimeState
 import com.wootodo.sync.WebDavAccount
@@ -311,6 +312,9 @@ class CrossDeviceSettingsActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.devices_refresh).setOnClickListener {
             loadDevices()
+        }
+        findViewById<View>(R.id.space_sync_diagnostics).setOnClickListener {
+            copySyncDiagnostics()
         }
         findViewById<View>(R.id.action_leave_space).setOnClickListener {
             confirmLeaveSpace()
@@ -1340,6 +1344,21 @@ class CrossDeviceSettingsActivity : AppCompatActivity() {
     private fun cancelJoinWithMessage(@StringRes messageRes: Int) {
         hidePanel()
         showTransient(messageRes)
+    }
+
+    private fun copySyncDiagnostics() {
+        val text = SyncDiagnostics.readRecentText()
+        if (text.isBlank()) {
+            showTransient(R.string.sync_diagnostics_empty)
+            return
+        }
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        if (clipboard == null) {
+            showTransient(R.string.sync_diagnostics_empty)
+            return
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("Woo Todo 同步日志", text))
+        showTransient(getString(R.string.sync_diagnostics_copied, text.lineSequence().count()))
     }
 
     private fun synchronizeNow(quiet: Boolean = false) {

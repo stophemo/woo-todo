@@ -597,6 +597,7 @@ class WebDavClient(
         .build(),
     private val retryDelaysMillis: List<Long> = WebDavRetryPolicy.delaysMillis,
     private val retrySleep: (Long) -> Unit = Thread::sleep,
+    private val metrics: SyncRequestMetrics? = null,
 ) : WebDavOperationTransport, WebDavDeviceHeartbeatTransport {
     init {
         account.validate()
@@ -840,12 +841,15 @@ class WebDavClient(
             .build()
         var retryIndex = 0
         while (true) {
+            val isRetry = retryIndex > 0
+            val requestBytes = body?.size?.toLong() ?: 0L
             val result = try {
                 httpClient.newCall(request).execute().use { response ->
                     val responseBody = response.body?.bytes() ?: ByteArray(0)
                     ResponseData(response.code, responseBody)
                 }
             } catch (error: IOException) {
+                metrics?.record(method, null, requestBytes, 0L, isRetry)
                 if (retryIndex >= retryDelaysMillis.size) {
                     throw WebDavException.Transport(error.localizedMessage ?: "网络不可用")
                 }
@@ -854,8 +858,16 @@ class WebDavClient(
             } catch (error: WebDavException) {
                 throw error
             } catch (error: Exception) {
+                metrics?.record(method, null, requestBytes, 0L, isRetry)
                 throw WebDavException.Transport(error.localizedMessage ?: "网络不可用")
             }
+            metrics?.record(
+                method = method,
+                status = result.code,
+                requestBytes = requestBytes,
+                responseBytes = result.body.size.toLong(),
+                isRetry = isRetry,
+            )
             if (result.code in accepted) return result
             if (!WebDavRetryPolicy.isRetryableHttpStatus(result.code) ||
                 retryIndex >= retryDelaysMillis.size
@@ -894,8 +906,33 @@ class WebDavSyncRunner(
     },
     /** 同步全部成功并确认 outbox 后触发；心跳失败不能影响同步结果。 */
     private val onSynchronized: () -> Unit = {},
+    private val metrics: SyncRequestMetrics? = null,
 ) {
     fun synchronize(): SyncRunSummary {
+        metrics?.reset()
+        val startedAtMillis = System.currentTimeMillis()
+        val startedAtNanos = System.nanoTime()
+        var summary: SyncRunSummary? = null
+        var failure: Throwable? = null
+        try {
+            summary = run()
+            return summary
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        } finally {
+            SyncDiagnostics.recordRun(
+                trigger = SyncDiagnostics.currentTrigger(),
+                startedAtMillis = startedAtMillis,
+                durationMillis = (System.nanoTime() - startedAtNanos) / 1_000_000,
+                summary = summary,
+                error = failure,
+                metrics = metrics?.snapshot(),
+            )
+        }
+    }
+
+    private fun run(): SyncRunSummary {
         identity.validate()
         transport.ensureCollections(identity.vaultId)
         val pushed = pushPendingOperations()

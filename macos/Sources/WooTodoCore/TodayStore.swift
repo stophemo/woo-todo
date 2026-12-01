@@ -110,9 +110,9 @@ public final class TodayStore: ObservableObject {
         reminderTime: TaskReminderTime?,
         recurrence: TaskRecurrence = .once
     ) {
-        guard tasks.first(where: { $0.id == id })?.status == .pending else { return }
+        guard task(id: id)?.status == .pending else { return }
         if perform({
-            guard let existing = tasks.first(where: { $0.id == id }) else { return }
+            guard let existing = task(id: id) else { return }
             let replacement = try TodoTask(
                 id: existing.id,
                 seriesID: existing.seriesID,
@@ -136,7 +136,7 @@ public final class TodayStore: ObservableObject {
     }
 
     public func toggleCompletion(id: UUID) {
-        guard let current = tasks.first(where: { $0.id == id }),
+        guard let current = task(id: id),
               current.status != .pass else { return }
         var didChange = false
         if perform({
@@ -161,7 +161,7 @@ public final class TodayStore: ObservableObject {
     }
 
     public func pass(id: UUID) {
-        guard var task = tasks.first(where: { $0.id == id }),
+        guard var task = self.task(id: id),
               task.status == .pending else { return }
         if perform({
             let date = now()
@@ -263,13 +263,19 @@ public final class TodayStore: ObservableObject {
     }
 
     public func delete(id: UUID) {
-        guard tasks.first(where: { $0.id == id })?.status == .pending else { return }
+        guard task(id: id)?.status == .pending else { return }
         if perform({
             try repository.delete(id: id)
             reload()
         }) {
             onTasksChanged?()
         }
+    }
+
+    /// 小组件的「接下来」分组来自 upcomingTasks，写入操作必须同时覆盖两份列表。
+    private func task(id: UUID) -> TodoTask? {
+        tasks.first(where: { $0.id == id })
+            ?? upcomingTasks.first(where: { $0.id == id })
     }
 
     @discardableResult

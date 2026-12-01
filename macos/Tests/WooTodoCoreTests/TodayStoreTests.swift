@@ -81,6 +81,89 @@ struct TodayStoreTests {
         #expect(store.upcomingTasks.map(\.title) == ["未来兼职"])
     }
 
+    @Test("小组件接下来分组的任务可以勾选完成并撤销")
+    func completesUpcomingTaskFromWidget() throws {
+        let now = date("2026-11-20T10:00:00+08:00")
+        let future = date("2026-11-22")
+        let task = try TodoTask(
+            title: "未来兼职",
+            categoryID: TaskCategory.inboxID,
+            startDate: future,
+            endDate: future,
+            createdAt: now
+        )
+        let repository = TodayMemoryRepository(tasks: [task])
+        let store = TodayStore(repository: repository, now: { now })
+        var changeCount = 0
+        store.onTasksChanged = { changeCount += 1 }
+        store.reload()
+        #expect(store.upcomingTasks.map(\.id) == [task.id])
+
+        store.toggleCompletion(id: task.id)
+
+        #expect(repository.tasks.only?.status == .completed)
+        #expect(repository.tasks.only?.completedAt == now)
+        #expect(store.upcomingTasks.isEmpty)
+        #expect(store.tasks.map(\.id) == [task.id])
+        #expect(changeCount == 1)
+
+        store.toggleCompletion(id: task.id)
+
+        #expect(repository.tasks.only?.status == .pending)
+        #expect(repository.tasks.only?.completedAt == nil)
+        #expect(store.tasks.isEmpty)
+        #expect(store.upcomingTasks.map(\.id) == [task.id])
+        #expect(changeCount == 2)
+    }
+
+    @Test("小组件接下来分组的任务可以放弃、编辑和删除")
+    func managesUpcomingTaskFromWidget() throws {
+        let now = date("2026-11-20T10:00:00+08:00")
+        let future = date("2026-11-22")
+        let passed = try TodoTask(
+            title: "放弃未来任务",
+            categoryID: TaskCategory.inboxID,
+            startDate: future,
+            endDate: future,
+            createdAt: now
+        )
+        let edited = try TodoTask(
+            title: "改名未来任务",
+            categoryID: TaskCategory.inboxID,
+            startDate: future,
+            endDate: future,
+            createdAt: now
+        )
+        let deleted = try TodoTask(
+            title: "删除未来任务",
+            categoryID: TaskCategory.inboxID,
+            startDate: future,
+            endDate: future,
+            createdAt: now
+        )
+        let repository = TodayMemoryRepository(tasks: [passed, edited, deleted])
+        let store = TodayStore(repository: repository, now: { now })
+        store.reload()
+        #expect(store.upcomingTasks.count == 3)
+
+        store.pass(id: passed.id)
+        store.edit(
+            id: edited.id,
+            title: "已改名的未来任务",
+            categoryID: "main",
+            startDate: future,
+            endDate: future,
+            reminderTime: nil
+        )
+        store.delete(id: deleted.id)
+
+        #expect(repository.tasks.first { $0.id == passed.id }?.status == .pass)
+        #expect(repository.tasks.first { $0.id == edited.id }?.title == "已改名的未来任务")
+        #expect(repository.tasks.first { $0.id == edited.id }?.categoryID == "main")
+        #expect(repository.tasks.contains { $0.id == deleted.id } == false)
+        #expect(Set(store.upcomingTasks.map(\.id)) == [edited.id])
+    }
+
     @Test("面板内删除类型会把待办归入未分类")
     func updateCategoriesReassignsRemovedCategory() throws {
         let now = date("2026-07-17T22:30:00+08:00")

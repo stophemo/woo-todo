@@ -76,13 +76,21 @@ struct MainWindowView: View {
                 persistCategories: { categories in
                     store.updateCategories(categories)
                     return store.categories
-                }
+                },
+                categoryLimit: store.categoryLimit
             ) { input in
                 save(input, request: request)
             }
         }
         .sheet(isPresented: $showingCategories) {
-            TaskCategorySettingsView(categories: store.categories) { categories in
+            TaskCategorySettingsView(
+                categories: store.categories,
+                categoryLimit: store.categoryLimit,
+                cleanupEmptyTags: {
+                    store.removeEmptyCategories()
+                    return store.categories
+                }
+            ) { categories in
                 store.updateCategories(categories)
             }
         }
@@ -242,6 +250,7 @@ struct MainWindowView: View {
                 HistoryView(
                     tasks: store.history,
                     categories: store.categories,
+                    archivedCategoryNames: store.archivedCategoryNames,
                     clear: store.clearHistory
                 )
             }
@@ -250,7 +259,8 @@ struct MainWindowView: View {
                 detailHeader
                 StatisticsView(
                     snapshot: store.statistics,
-                    categories: store.categories
+                    categories: store.categories,
+                    archivedCategoryNames: store.archivedCategoryNames
                 )
                 .onAppear { store.reloadStatisticsIfNeeded() }
             }
@@ -916,6 +926,7 @@ private struct TrashRow: View {
 private struct HistoryView: View {
     let tasks: [TodoTask]
     let categories: [TaskCategory]
+    let archivedCategoryNames: [String: String]
     let clear: (Set<UUID>?) -> Void
     @State private var isSelecting = false
     @State private var selectedIDs = Set<UUID>()
@@ -1037,7 +1048,8 @@ private struct HistoryView: View {
                         TaskBadge(
                             text: TaskCategory.resolveName(
                                 id: task.categoryID,
-                                categories: categories
+                                categories: categories,
+                                archivedNames: archivedCategoryNames
                             )
                         )
                     }
@@ -1088,6 +1100,7 @@ private struct TaskBadge: View {
 private struct StatisticsView: View {
     let snapshot: StatisticsSnapshot
     let categories: [TaskCategory]
+    let archivedCategoryNames: [String: String]
 
     private var totalActivity: Int {
         snapshot.dailyActivity.map(\.completed).reduce(0, +)
@@ -1161,7 +1174,8 @@ private struct StatisticsView: View {
                                     Text(
                                         TaskCategory.resolveName(
                                             id: item.categoryID,
-                                            categories: categories
+                                            categories: categories,
+                                            archivedNames: archivedCategoryNames
                                         )
                                     )
                                     Spacer()
@@ -1209,7 +1223,8 @@ private struct StatisticsView: View {
                                     Text(
                                         TaskCategory.resolveName(
                                             id: task.categoryID,
-                                            categories: categories
+                                            categories: categories,
+                                            archivedNames: archivedCategoryNames
                                         )
                                     )
                                     .font(.caption)

@@ -426,7 +426,7 @@ function deterministicOccurrenceId(seriesId, timeType, periodStart) {
 
 function validateQuestLines(questLines) {
   if (questLines === undefined) return;
-  if (!Array.isArray(questLines) || questLines.length === 0 || questLines.length > 8) {
+  if (!Array.isArray(questLines) || questLines.length === 0 || questLines.length > 200) {
     throw new Error("任务分类定义数量无效");
   }
   const ids = new Set();
@@ -453,7 +453,7 @@ function validateQuestLines(questLines) {
     ) {
       throw new Error("任务分类名称无效");
     }
-    if (!Number.isInteger(line.order) || line.order < 0 || line.order > 63 || orders.has(line.order)) {
+    if (!Number.isInteger(line.order) || line.order < 0 || line.order > 199 || orders.has(line.order)) {
       throw new Error("任务分类优先级无效或重复");
     }
     orders.add(line.order);

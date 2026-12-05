@@ -89,9 +89,9 @@ swift run woo-todo-mac
 
 - 查询：`list_tasks`（状态、标签、标题、日期筛选与分页）、`get_task`、`list_tags`、`list_trash`、`get_statistics`。
 - 任务：`add_task`、`update_task`、`complete_task`、`reopen_task`、`abandon_task`、`delete_task`、`restore_task`、`purge_trash`、`clear_history`。
-- 标签：`create_tag`、`rename_tag`、`delete_tag`、`reorder_tags`。
+- 标签：`create_tag`、`rename_tag`、`delete_tag`、`reorder_tags`、`cleanup_empty_tags`、`list_deleted_tags`、`restore_tag`。
 
-任务工具返回完整字段、真实 UUID、标签、日期状态和时间戳。`pending` 可编辑、完成、放弃和删除；`completed` 可撤销完成；`pass` 是最终状态。删除会进入最近删除并由 `restore_task` 恢复为新任务；`purge_trash` 与 `clear_history` 是永久操作，必须显式传 `confirm=true`。标签名称忽略大小写，最多 8 个（含“未分类”），名称最长 12 个字符。
+任务工具返回完整字段、真实 UUID、标签、日期状态和时间戳。`pending` 可编辑、完成、放弃和删除；`completed` 可撤销完成；`pass` 是最终状态。删除会进入最近删除并由 `restore_task` 恢复为新任务；`purge_trash` 与 `clear_history` 是永久操作，必须显式传 `confirm=true`。标签名称忽略大小写，默认最多 32 个（含“未分类”，可在“设置 → 标签”中调整为 1–200），名称最长 12 个字符。达到上限时 `create_tag` 返回 `code=TAG_LIMIT_REACHED`、`limit` 与 `current`（现有标签名列表）；`add_task` / `update_task` 的隐式建标签同样受上限约束。删除标签会保留归档与改名历史，`list_deleted_tags` 可查看、`restore_tag` 可恢复并把当时移入“未分类”的待办放回原标签。
 
 Claude Code、Codex、Pi、Hermes 可以直接执行页面中复制的命令；Cursor、VS Code 等客户端可复制页面生成的 JSON 配置。令牌相当于本机密码，重新生成后需要更新所有客户端配置。
 

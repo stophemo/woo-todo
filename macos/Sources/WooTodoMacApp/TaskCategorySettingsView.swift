@@ -8,15 +8,21 @@ struct TaskCategorySettingsView: View {
     @State private var errorMessage: String?
     @FocusState private var newNameFocused: Bool
     let focusNewName: Bool
+    let categoryLimit: Int
+    let cleanupEmptyTags: (() -> [TaskCategory])?
     let save: ([TaskCategory]) -> Void
 
     init(
         categories: [TaskCategory],
         focusNewName: Bool = false,
+        categoryLimit: Int = TaskCategory.defaultMaximumCount,
+        cleanupEmptyTags: (() -> [TaskCategory])? = nil,
         save: @escaping ([TaskCategory]) -> Void
     ) {
         _categories = State(initialValue: categories)
         self.focusNewName = focusNewName
+        self.categoryLimit = TaskCategory.clampMaximumCount(categoryLimit)
+        self.cleanupEmptyTags = cleanupEmptyTags
         self.save = save
     }
 
@@ -24,7 +30,7 @@ struct TaskCategorySettingsView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("管理标签")
                 .font(.title2.weight(.semibold))
-            Text("最多 8 个标签；从上到下优先级由高到低，优先级高的标签会排在任务列表更前面。删除标签时，该标签下的待办会归入未分类，历史记录保留原标签。")
+            Text("最多 \(categoryLimit) 个标签；从上到下优先级由高到低，优先级高的标签会排在任务列表更前面。删除标签时，该标签下的待办会归入未分类，历史记录保留原标签。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -83,8 +89,15 @@ struct TaskCategorySettingsView: View {
                 }
                 .disabled(
                     newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                        categories.count >= TaskCategory.maximumCount
+                        categories.count >= categoryLimit
                 )
+                if let cleanupEmptyTags {
+                    Button("清理空标签") {
+                        categories = cleanupEmptyTags()
+                        errorMessage = nil
+                    }
+                    .help("删除没有任何任务使用的标签；历史记录仍保留原标签名")
+                }
             }
 
             if let errorMessage {
@@ -124,8 +137,8 @@ struct TaskCategorySettingsView: View {
     private func addCategory() {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        guard categories.count < TaskCategory.maximumCount else {
-            errorMessage = "最多只能有 8 个标签"
+        guard categories.count < categoryLimit else {
+            errorMessage = "最多只能有 \(categoryLimit) 个标签"
             return
         }
         guard !categories.contains(where: { $0.name == name }) else {

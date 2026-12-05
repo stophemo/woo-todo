@@ -384,7 +384,7 @@ struct SQLiteTaskRepositoryTests {
 
         do {
             let repository = try SQLiteTaskRepository(databaseURL: databaseURL)
-            #expect(try repository.schemaVersion() == 10)
+            #expect(try repository.schemaVersion() == 11)
             try repository.save(TodoTask(
                 title: "升级保留任务",
                 categoryID: TaskCategory.inboxID
@@ -396,7 +396,7 @@ struct SQLiteTaskRepositoryTests {
 
         let reopened = try SQLiteTaskRepository(databaseURL: databaseURL)
         #expect(try reopened.tableExists("sync_webdav_applied_operations"))
-        #expect(try reopened.schemaVersion() == 10)
+        #expect(try reopened.schemaVersion() == 11)
         #expect(try reopened.fetchAll().map(\.title) == ["升级保留任务"])
     }
 

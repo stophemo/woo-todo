@@ -13,10 +13,21 @@ public final class TodayStore: ObservableObject {
 
     private let repository: TaskRepository
     private let now: () -> Date
+    private let categoryLimitProvider: () -> Int
 
-    public init(repository: TaskRepository, now: @escaping () -> Date = Date.init) {
+    public init(
+        repository: TaskRepository,
+        now: @escaping () -> Date = Date.init,
+        categoryLimitProvider: @escaping () -> Int = { TaskCategory.defaultMaximumCount }
+    ) {
         self.repository = repository
         self.now = now
+        self.categoryLimitProvider = categoryLimitProvider
+    }
+
+    /// 当前允许新建的标签数量；调低后不会删除已有标签。
+    public var categoryLimit: Int {
+        TaskCategory.clampMaximumCount(categoryLimitProvider())
     }
 
     public func reload() {
@@ -191,8 +202,8 @@ public final class TodayStore: ObservableObject {
                 result = existing
                 return
             }
-            guard categories.count < TaskCategory.maximumCount else {
-                throw TaskValidationError.categoryLimitReached
+            guard categories.count < categoryLimit else {
+                throw TaskValidationError.categoryLimitReached(limit: categoryLimit)
             }
             let category = try TaskCategory(
                 id: TaskCategory.newID(existing: Set(categories.map(\.id))),
@@ -216,9 +227,15 @@ public final class TodayStore: ObservableObject {
     public func updateCategories(_ categories: [TaskCategory]) -> [TaskCategory] {
         let normalized = TaskCategory.normalizeList(categories)
         if perform({
+            let known = Set(self.categories.map(\.id))
+            let addsNewCategory = normalized.contains { !known.contains($0.id) }
+            // 调低上限后，改名、排序或删除仍然可用；只拦截继续新增。
+            guard !addsNewCategory || normalized.count <= categoryLimit else {
+                throw TaskValidationError.categoryLimitReached(limit: categoryLimit)
+            }
             let date = now()
-            let known = Set(normalized.map(\.id))
-            for category in self.categories where !known.contains(category.id) {
+            let knownAfterSave = Set(normalized.map(\.id))
+            for category in self.categories where !knownAfterSave.contains(category.id) {
                 _ = try repository.reassignPendingCategory(
                     from: category.id,
                     to: TaskCategory.inboxID,
@@ -230,7 +247,7 @@ public final class TodayStore: ObservableObject {
         }) {
             onTasksChanged?()
         }
-        return normalized
+        return self.categories
     }
 
     /// 结算每天重复任务：过期未完成的上一条记为已放弃，并生成下一条。

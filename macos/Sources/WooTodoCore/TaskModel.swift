@@ -10,7 +10,10 @@ public enum TaskCategoryInput: Equatable, Sendable {
 /// 任务标签（分类）。order 越小越靠前。
 public struct TaskCategory: Identifiable, Codable, Equatable, Hashable, Sendable {
     public static let inboxID = "inbox"
-    public static let maximumCount = 8
+    /// 新建标签的默认上限；实际值可由设置覆盖。
+    public static let defaultMaximumCount = 32
+    /// 协议与本地存储允许的硬上限，避免异常数据无限增长。
+    public static let maximumAllowedCount = 200
     public static let maximumNameLength = 12
 
     private static let idPattern = "^[a-z0-9][a-z0-9_-]{0,31}$"
@@ -27,10 +30,16 @@ public struct TaskCategory: Identifiable, Codable, Equatable, Hashable, Sendable
     public init(id: String, name: String, order: Int) throws {
         guard Self.isValidID(id) else { throw TaskValidationError.invalidCategory }
         let normalizedName = try Self.normalizeName(name)
-        guard (0...63).contains(order) else { throw TaskValidationError.invalidCategory }
+        guard (0..<Self.maximumAllowedCount).contains(order) else {
+            throw TaskValidationError.invalidCategory
+        }
         self.id = id
         self.name = normalizedName
         self.order = order
+    }
+
+    public static func clampMaximumCount(_ value: Int) -> Int {
+        min(max(value, 1), maximumAllowedCount)
     }
 
     public static func isValidID(_ value: String) -> Bool {
@@ -71,7 +80,7 @@ public struct TaskCategory: Identifiable, Codable, Equatable, Hashable, Sendable
                 at: 0
             )
         }
-        var limited = Array(values.prefix(maximumCount))
+        var limited = Array(values.prefix(maximumAllowedCount))
         if !limited.contains(where: { $0.id == inboxID }) {
             limited[limited.count - 1] = try! TaskCategory(
                 id: inboxID,
@@ -87,7 +96,8 @@ public struct TaskCategory: Identifiable, Codable, Equatable, Hashable, Sendable
     /// 解析标签输入：留空表示无标签；优先匹配已有名称，否则生成待持久化的新标签。
     public static func resolveInput(
         _ input: String,
-        categories: [TaskCategory]
+        categories: [TaskCategory],
+        maximumCount: Int = defaultMaximumCount
     ) throws -> TaskCategoryInput {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .none }
@@ -98,8 +108,9 @@ public struct TaskCategory: Identifiable, Codable, Equatable, Hashable, Sendable
         }
 
         let name = try normalizeName(text)
-        guard current.count < maximumCount else {
-            throw TaskValidationError.categoryLimitReached
+        let limit = clampMaximumCount(maximumCount)
+        guard current.count < limit else {
+            throw TaskValidationError.categoryLimitReached(limit: limit)
         }
         return .create(try TaskCategory(
             id: newID(existing: Set(current.map(\.id))),
@@ -117,8 +128,13 @@ public struct TaskCategory: Identifiable, Codable, Equatable, Hashable, Sendable
         preconditionFailure("无法生成唯一分类 ID")
     }
 
-    public static func resolveName(id: String, categories: [TaskCategory]) -> String {
+    public static func resolveName(
+        id: String,
+        categories: [TaskCategory],
+        archivedNames: [String: String] = [:]
+    ) -> String {
         categories.first(where: { $0.id == id })?.name
+            ?? archivedNames[id]
             ?? defaults.first(where: { $0.id == id })?.name
             ?? "未分类"
     }
@@ -163,7 +179,7 @@ public enum TaskValidationError: LocalizedError, Equatable {
     case titleTooLong
     case invalidDates
     case invalidCategory
-    case categoryLimitReached
+    case categoryLimitReached(limit: Int)
     case invalidReminderTime
     case invalidState
     case invalidRecurrence
@@ -174,7 +190,8 @@ public enum TaskValidationError: LocalizedError, Equatable {
         case .titleTooLong: "任务内容不能超过 120 个 Unicode 字符"
         case .invalidDates: "结束日期不能早于任务日期，且设置结束日期时必须同时设置任务日期"
         case .invalidCategory: "标签无效：名称需为 1–12 个字符，标识需为 1–32 位小写字母、数字、下划线或连字符"
-        case .categoryLimitReached: "最多只能有 8 个标签，请先删除一个已有标签"
+        case let .categoryLimitReached(limit):
+            "最多只能有 \(limit) 个标签，请先删除或合并一个已有标签"
         case .invalidReminderTime: "提醒时间必须是 00:00 到 23:59，且任务需要有任务日期"
         case .invalidState: "任务状态与结算时间组合无效"
         case .invalidRecurrence: "每天重复的任务必须设置任务日期"

@@ -19,13 +19,28 @@ struct MCPToolResult {
         )
     }
 
-    static func failure(_ message: String) -> MCPToolResult {
-        MCPToolResult(text: message, structured: nil, isError: true)
+    static func failure(
+        _ message: String,
+        structured: [String: Any]? = nil
+    ) -> MCPToolResult {
+        MCPToolResult(text: message, structured: structured, isError: true)
     }
 }
 
-struct MCPToolError: LocalizedError {
+struct MCPToolError: LocalizedError, @unchecked Sendable {
     let message: String
+    var code: String?
+    var structured: [String: Any]?
+
+    init(
+        message: String,
+        code: String? = nil,
+        structured: [String: Any]? = nil
+    ) {
+        self.message = message
+        self.code = code
+        self.structured = structured
+    }
 
     var errorDescription: String? { message }
 }
@@ -293,14 +308,14 @@ final class MCPTaskService {
             ),
             toolDefinition(
                 name: "list_tags",
-                description: "列出全部标签，包括未分类兜底标签。返回 id、名称、优先级、是否为兜底标签，以及待办数和总任务数。",
+                description: "列出全部标签，包括未分类兜底标签。返回 id、名称、优先级、是否为兜底标签、待办数、总任务数和 previousNames（改名历史），以及 deletedTagCount。",
                 readOnly: true,
                 idempotent: true,
                 properties: [:],
             ),
             toolDefinition(
                 name: "create_tag",
-                description: "创建标签；已存在同名标签时直接返回现有标签（created=false）。标签名称最长 12 个字符，最多 8 个标签（含未分类）。",
+                description: "创建标签；已存在同名标签时直接返回现有标签（created=false）。标签名称最长 12 个字符，默认最多 32 个标签（含未分类），可在设置中调整为 1–200。达到上限时返回 code=TAG_LIMIT_REACHED、limit 与 current 标签名列表。",
                 idempotent: true,
                 properties: [
                     "name": [
@@ -353,6 +368,32 @@ final class MCPTaskService {
                 required: ["names"],
             ),
             toolDefinition(
+                name: "cleanup_empty_tags",
+                description: "一次删除所有没有任务使用的自定义标签（不含“未分类”）。待办、历史和最近删除中的任务都算使用；被删除的标签会归档，可用 restore_tag 恢复。",
+                destructive: true,
+                idempotent: true,
+                properties: [:],
+            ),
+            toolDefinition(
+                name: "list_deleted_tags",
+                description: "列出可恢复的已删除标签，包括删除时间、原优先级、被移入未分类的待办数量和改名历史。",
+                readOnly: true,
+                idempotent: true,
+                properties: [:],
+            ),
+            toolDefinition(
+                name: "restore_tag",
+                description: "从已删除标签中恢复一个标签，并把因删除而移入未分类的待办放回该标签。恢复后标签 id 不变。",
+                idempotent: true,
+                properties: [
+                    "tagId": [
+                        "type": "string",
+                        "description": "已删除标签的 id，来自 list_deleted_tags；不要编造",
+                    ],
+                ],
+                required: ["tagId"],
+            ),
+            toolDefinition(
                 name: "get_statistics",
                 description: "读取完成统计：本周完成、连续天数、按时率、进行中数量、最近 14 天完成趋势、近 30 天标签分布和最近历史。只统计明确完成的任务。",
                 readOnly: true,
@@ -394,27 +435,36 @@ final class MCPTaskService {
     }
 
     func call(name: String, arguments: [String: Any]) throws -> MCPToolResult {
-        switch name {
-        case "list_tasks": return try listTasks(arguments)
-        case "get_task": return try getTask(arguments)
-        case "add_task": return try addTask(arguments)
-        case "update_task": return try updateTask(arguments)
-        case "complete_task": return try completeTask(arguments)
-        case "reopen_task": return try reopenTask(arguments)
-        case "abandon_task": return try abandonTask(arguments)
-        case "delete_task": return try deleteTask(arguments)
-        case "list_trash": return try listTrash(arguments)
-        case "restore_task": return try restoreTask(arguments)
-        case "purge_trash": return try purgeTrash(arguments)
-        case "list_tags": return try listTags()
-        case "create_tag": return try createTag(arguments)
-        case "rename_tag": return try renameTag(arguments)
-        case "delete_tag": return try deleteTag(arguments)
-        case "reorder_tags": return try reorderTags(arguments)
-        case "get_statistics": return try getStatistics(arguments)
-        case "clear_history": return try clearHistory(arguments)
-        default:
-            throw MCPToolError(message: "未知工具：\(name)")
+        do {
+            switch name {
+            case "list_tasks": return try listTasks(arguments)
+            case "get_task": return try getTask(arguments)
+            case "add_task": return try addTask(arguments)
+            case "update_task": return try updateTask(arguments)
+            case "complete_task": return try completeTask(arguments)
+            case "reopen_task": return try reopenTask(arguments)
+            case "abandon_task": return try abandonTask(arguments)
+            case "delete_task": return try deleteTask(arguments)
+            case "list_trash": return try listTrash(arguments)
+            case "restore_task": return try restoreTask(arguments)
+            case "purge_trash": return try purgeTrash(arguments)
+            case "list_tags": return try listTags()
+            case "create_tag": return try createTag(arguments)
+            case "rename_tag": return try renameTag(arguments)
+            case "delete_tag": return try deleteTag(arguments)
+            case "reorder_tags": return try reorderTags(arguments)
+            case "cleanup_empty_tags": return try cleanupEmptyTags()
+            case "list_deleted_tags": return try listDeletedTags()
+            case "restore_tag": return try restoreTag(arguments)
+            case "get_statistics": return try getStatistics(arguments)
+            case "clear_history": return try clearHistory(arguments)
+            default:
+                throw MCPToolError(message: "未知工具：\(name)")
+            }
+        } catch let error as MCPToolError {
+            // 带结构化字段的错误直接作为工具结果返回，便于调用方读取 code 等字段。
+            guard let structured = error.structured else { throw error }
+            return .failure(error.message, structured: structured)
         }
     }
 
@@ -471,11 +521,17 @@ final class MCPTaskService {
             )
         }
         tasks = sortedTasks(tasks, by: sort, categories: categories)
+        let archivedNames = try archivedCategoryNames()
         let total = tasks.count
         let page = tasks.dropFirst(offset).prefix(limit)
         return .success([
             "tasks": page.map {
-                taskPayload($0, categories: categories, today: today)
+                taskPayload(
+                    $0,
+                    categories: categories,
+                    archivedNames: archivedNames,
+                    today: today
+                )
             },
             "total": total,
             "returned": page.count,
@@ -491,9 +547,15 @@ final class MCPTaskService {
         let id = try requiredUUID(arguments, "taskId")
         let today = calendar.startOfDay(for: now())
         let categories = try normalizedCategories()
+        let archivedNames = try archivedCategoryNames()
         if let task = try repository.fetchAll().first(where: { $0.id == id }) {
             return .success([
-                "task": taskPayload(task, categories: categories, today: today),
+                "task": taskPayload(
+                    task,
+                    categories: categories,
+                    archivedNames: archivedNames,
+                    today: today
+                ),
                 "today": dateString(today),
             ])
         }
@@ -512,6 +574,7 @@ final class MCPTaskService {
         let offset = try integerArgument(arguments, "offset", default: 0, range: 0...100_000)
         let today = calendar.startOfDay(for: now())
         let categories = try normalizedCategories()
+        let archivedNames = try archivedCategoryNames()
         let trash = try repository.fetchTrash().sorted {
             if $0.deletedAt != $1.deletedAt { return $0.deletedAt > $1.deletedAt }
             return $0.id.uuidString < $1.id.uuidString
@@ -523,7 +586,12 @@ final class MCPTaskService {
                 [
                     "trashId": item.id.uuidString,
                     "deletedAt": timestampValue(item.deletedAt),
-                    "task": taskPayload(item.task, categories: categories, today: today),
+                    "task": taskPayload(
+                        item.task,
+                        categories: categories,
+                        archivedNames: archivedNames,
+                        today: today
+                    ),
                 ] as [String: Any]
             },
             "total": total,
@@ -537,6 +605,7 @@ final class MCPTaskService {
     private func listTags() throws -> MCPToolResult {
         let categories = try normalizedCategories()
         let tasks = try repository.fetchAll()
+        let nameHistory = try repository.fetchCategoryNameHistory()
         let payload = categories.map { category -> [String: Any] in
             let matching = tasks.filter { $0.categoryID == category.id }
             return [
@@ -546,13 +615,16 @@ final class MCPTaskService {
                 "isFallback": category.id == TaskCategory.inboxID,
                 "pendingTaskCount": matching.filter { $0.status == .pending }.count,
                 "totalTaskCount": matching.count,
+                "previousNames": nameHistory[category.id] ?? [],
             ]
         }
         return .success([
             "tags": payload,
-            "maximumTags": TaskCategory.maximumCount,
+            "maximumTags": store.categoryLimit,
+            "maximumAllowedTags": TaskCategory.maximumAllowedCount,
             "maximumNameLength": TaskCategory.maximumNameLength,
             "fallbackTagId": TaskCategory.inboxID,
+            "deletedTagCount": try repository.fetchArchivedCategories().count,
             "note": "priority 越小优先级越高；未分类是兜底标签，不能删除或改名",
         ])
     }
@@ -567,6 +639,7 @@ final class MCPTaskService {
         )
         let today = calendar.startOfDay(for: now())
         let categories = try normalizedCategories()
+        let archivedNames = try archivedCategoryNames()
         let snapshot = StatisticsEngine().calculate(
             tasks: try repository.fetchAll(),
             at: now(),
@@ -586,14 +659,20 @@ final class MCPTaskService {
                 [
                     "tag": TaskCategory.resolveName(
                         id: $0.categoryID,
-                        categories: categories
+                        categories: categories,
+                        archivedNames: archivedNames
                     ),
                     "completed": $0.completed,
                     "ratio": $0.ratio,
                 ] as [String: Any]
             },
             "recentHistory": snapshot.recentHistory.map {
-                taskPayload($0, categories: categories, today: today)
+                taskPayload(
+                    $0,
+                    categories: categories,
+                    archivedNames: archivedNames,
+                    today: today
+                )
             },
             "note": "onTimeRate 为 0–1 的小数，没有带截止日期的完成任务时为 null；标签分布统计近 30 天",
         ])
@@ -1040,7 +1119,7 @@ final class MCPTaskService {
             "ok": true,
             "removed": tagPayload(target),
             "reassignedPendingTasks": affected,
-            "note": "该标签下的待办已移到未分类",
+            "note": "该标签下的待办已移到未分类；可用 list_deleted_tags 查看并 restore_tag 恢复",
         ])
     }
 
@@ -1071,6 +1150,126 @@ final class MCPTaskService {
         return .success([
             "ok": true,
             "tags": refreshed.map(tagPayload),
+        ])
+    }
+
+    private func cleanupEmptyTags() throws -> MCPToolResult {
+        let categories = try normalizedCategories()
+        let tasks = try repository.fetchAll()
+        let trashTasks = try repository.fetchTrash().map(\.task)
+        let used = Set((tasks + trashTasks).map(\.categoryID))
+        let removable = categories.filter {
+            $0.id != TaskCategory.inboxID && !used.contains($0.id)
+        }
+        guard !removable.isEmpty else {
+            return .success([
+                "ok": true,
+                "removed": [],
+                "removedCount": 0,
+                "reassignedPendingTasks": 0,
+                "note": "没有可清理的空标签",
+            ])
+        }
+        let removableIDs = Set(removable.map(\.id))
+        try saveCategories(categories.filter { !removableIDs.contains($0.id) })
+        return .success([
+            "ok": true,
+            "removed": removable.map(tagPayload),
+            "removedCount": removable.count,
+            "reassignedPendingTasks": 0,
+            "note": "空标签已归档，可用 list_deleted_tags 查看并用 restore_tag 恢复",
+        ])
+    }
+
+    private func listDeletedTags() throws -> MCPToolResult {
+        let archived = try repository.fetchArchivedCategories()
+        let nameHistory = try repository.fetchCategoryNameHistory()
+        return .success([
+            "tags": archived.map { item -> [String: Any] in
+                [
+                    "id": item.category.id,
+                    "name": item.category.name,
+                    "priority": item.category.order,
+                    "deletedAt": timestampValue(item.deletedAt),
+                    "reassignedPendingTasks": item.reassignedPendingTaskIDs.count,
+                    "previousNames": nameHistory[item.category.id] ?? [],
+                ]
+            },
+            "count": archived.count,
+            "note": "restore_tag 会恢复标签并把记录中的待办放回原标签",
+        ])
+    }
+
+    private func restoreTag(_ arguments: [String: Any]) throws -> MCPToolResult {
+        let tagID = try requiredString(arguments, "tagId")
+        let categories = try normalizedCategories()
+        if let active = categories.first(where: { $0.id == tagID }) {
+            return .success([
+                "ok": true,
+                "changed": false,
+                "tag": tagPayload(active),
+                "restoredPendingTasks": 0,
+            ])
+        }
+        guard let archived = try repository.fetchArchivedCategories().first(where: {
+            $0.category.id == tagID
+        }) else {
+            throw MCPToolError(
+                message: "没有可恢复的已删除标签：\(tagID)；请先调用 list_deleted_tags"
+            )
+        }
+        guard categories.count < TaskCategory.maximumAllowedCount else {
+            throw MCPToolError(
+                message: "标签数量已达硬上限（\(TaskCategory.maximumAllowedCount) 个），无法恢复"
+            )
+        }
+        if categories.contains(where: {
+            $0.name.compare(
+                archived.category.name,
+                options: [.caseInsensitive, .diacriticInsensitive]
+            ) == .orderedSame
+        }) {
+            throw MCPToolError(
+                message: "已有同名标签：\(archived.category.name)；请先改名或删除后再恢复"
+            )
+        }
+        let insertIndex = min(archived.category.order, categories.count)
+        var restoredCategories = categories
+        restoredCategories.insert(
+            try TaskCategory(
+                id: archived.category.id,
+                name: archived.category.name,
+                order: insertIndex
+            ),
+            at: insertIndex
+        )
+        try saveCategories(restoredCategories)
+
+        let movedIDs = Set(archived.reassignedPendingTaskIDs)
+        let date = now()
+        let tasksToRestore = try repository.fetchAll().filter {
+            movedIDs.contains($0.id)
+                && $0.status == .pending
+                && $0.categoryID == TaskCategory.inboxID
+        }.map { task -> TodoTask in
+            var value = task
+            value.categoryID = tagID
+            value.updatedAt = date
+            return value
+        }
+        if !tasksToRestore.isEmpty {
+            try repository.save(tasksToRestore)
+        }
+        notifyChange()
+        let refreshed = try normalizedCategories()
+        guard let restored = refreshed.first(where: { $0.id == tagID }) else {
+            throw MCPToolError(message: "标签已恢复，但读取失败")
+        }
+        return .success([
+            "ok": true,
+            "changed": true,
+            "tag": tagPayload(restored),
+            "restoredPendingTasks": tasksToRestore.count,
         ])
     }
 
@@ -1160,6 +1359,7 @@ final class MCPTaskService {
             "task": taskPayload(
                 task,
                 categories: try normalizedCategories(),
+                archivedNames: try archivedCategoryNames(),
                 today: calendar.startOfDay(for: date)
             ),
         ])
@@ -1168,6 +1368,7 @@ final class MCPTaskService {
     private func taskPayload(
         _ task: TodoTask,
         categories: [TaskCategory],
+        archivedNames: [String: String] = [:],
         today: Date
     ) -> [String: Any] {
         [
@@ -1177,7 +1378,11 @@ final class MCPTaskService {
             "status": task.status.rawValue,
             "statusLabel": task.status.displayName,
             "recurrence": task.recurrence.rawValue,
-            "tag": TaskCategory.resolveName(id: task.categoryID, categories: categories),
+            "tag": TaskCategory.resolveName(
+                id: task.categoryID,
+                categories: categories,
+                archivedNames: archivedNames
+            ),
             "tagId": task.categoryID,
             "startDate": task.startDate.map(dateString) ?? NSNull(),
             "endDate": task.endDate.flatMap { end -> Date? in
@@ -1260,6 +1465,14 @@ final class MCPTaskService {
         TaskCategory.normalizeList(try repository.fetchCategories())
     }
 
+    private func archivedCategoryNames() throws -> [String: String] {
+        Dictionary(
+            uniqueKeysWithValues: try repository.fetchArchivedCategories().map {
+                ($0.category.id, $0.category.name)
+            }
+        )
+    }
+
     private func matchCategory(
         _ name: String,
         in categories: [TaskCategory]
@@ -1282,8 +1495,9 @@ final class MCPTaskService {
         } catch {
             throw MCPToolError(message: "标签名称需要 1–12 个字符")
         }
-        guard categories.count < TaskCategory.maximumCount else {
-            throw MCPToolError(message: "最多只能有 \(TaskCategory.maximumCount) 个标签，请先删除一个")
+        let limit = store.categoryLimit
+        guard categories.count < limit else {
+            throw tagLimitError(limit: limit, categories: categories)
         }
         let tag = try TaskCategory(
             id: TaskCategory.newID(existing: Set(categories.map(\.id))),
@@ -1292,6 +1506,24 @@ final class MCPTaskService {
         )
         try repository.saveCategories(TaskCategory.normalizeList(categories + [tag]))
         return tag.id
+    }
+
+    private func tagLimitError(
+        limit: Int,
+        categories: [TaskCategory]
+    ) -> MCPToolError {
+        let names = categories.map(\.name)
+        let message = "标签数量已达上限（\(limit) 个）：\(names.joined(separator: "、"))。请先删除或合并一个标签。"
+        return MCPToolError(
+            message: message,
+            code: "TAG_LIMIT_REACHED",
+            structured: [
+                "code": "TAG_LIMIT_REACHED",
+                "limit": limit,
+                "current": names,
+                "message": message,
+            ]
+        )
     }
 
     private func saveCategories(_ categories: [TaskCategory]) throws {

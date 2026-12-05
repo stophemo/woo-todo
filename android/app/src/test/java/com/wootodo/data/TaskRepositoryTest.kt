@@ -232,13 +232,13 @@ class TaskRepositoryTest {
     }
 
     @Test
-    fun `分类最多八个且名称不能重复`() = runBlocking {
+    fun `分类最多三十二个且名称不能重复`() = runBlocking {
         assertEquals(1, repository.allCategories().size)
-        repeat(7) { index ->
+        repeat(31) { index ->
             assertTrue(repository.addCategory("自定义$index") != null)
         }
-        assertEquals(8, repository.allCategories().size)
-        assertNull(repository.addCategory("第九个"))
+        assertEquals(32, repository.allCategories().size)
+        assertNull(repository.addCategory("第三十三个"))
         assertNull(repository.addCategory("自定义0"))
     }
 
@@ -278,7 +278,7 @@ class TaskRepositoryTest {
             repository.resolveCategoryInput("字".repeat(13)),
         )
 
-        repeat(7) { index ->
+        repeat(31) { index ->
             assertTrue(repository.addCategory("标签$index") != null)
         }
         assertEquals(

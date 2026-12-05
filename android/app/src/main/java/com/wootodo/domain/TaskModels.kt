@@ -14,7 +14,8 @@ object TaskCategories {
     const val INBOX_ID = "inbox"
     private val ID_PATTERN = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
     private val CUSTOM_ID_CHARS = ('a'..'z') + ('0'..'9')
-    const val MAXIMUM_COUNT = 8
+    const val MAXIMUM_COUNT = 32
+    const val MAXIMUM_SYNCED_COUNT = 200
     const val MAXIMUM_NAME_LENGTH = 12
 
     val defaults: List<TaskCategory> = listOf(
@@ -53,7 +54,7 @@ object TaskCategories {
                 add(0, TaskCategory(INBOX_ID, "未分类", 0))
             }
         }
-        val limited = values.take(MAXIMUM_COUNT).toMutableList()
+        val limited = values.take(MAXIMUM_SYNCED_COUNT).toMutableList()
         if (limited.none { it.id == INBOX_ID }) {
             limited[limited.lastIndex] = TaskCategory(INBOX_ID, "未分类", 0)
         }

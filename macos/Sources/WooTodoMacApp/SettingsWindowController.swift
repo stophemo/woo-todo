@@ -15,6 +15,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     init(
         syncSettingsStore: SyncSettingsStore,
         dayCounterStore: DayCounterStore,
+        tagLimitSettingsStore: TagLimitSettingsStore,
         dailyDigestSettingsStore: DailyDigestSettingsStore,
         shortcutSettingsStore: ShortcutSettingsStore,
         mcpSettingsStore: MCPSettingsStore,
@@ -38,6 +39,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         window.contentView = NSHostingView(rootView: SettingsView(
             syncSettingsStore: syncSettingsStore,
             dayCounterStore: dayCounterStore,
+            tagLimitSettingsStore: tagLimitSettingsStore,
             dailyDigestSettingsStore: dailyDigestSettingsStore,
             shortcutSettingsStore: shortcutSettingsStore,
             mcpSettingsStore: mcpSettingsStore,

@@ -55,7 +55,14 @@
       { "id": "main", "name": "主线", "order": 1 },
       { "id": "side", "name": "支线", "order": 2 },
       { "id": "extra", "name": "外传", "order": 3 },
-      { "id": "work", "name": "工作", "order": 4 }
+      { "id": "work", "name": "工作", "order": 4 },
+      { "id": "study", "name": "学习", "order": 5 },
+      { "id": "health", "name": "健康", "order": 6 },
+      { "id": "finance", "name": "财务", "order": 7 },
+      { "id": "ideas", "name": "想法", "order": 8 },
+      { "id": "life", "name": "生活", "order": 9 },
+      { "id": "onboarding", "name": "入职", "order": 10 },
+      { "id": "debt", "name": "债务", "order": 11 }
     ]
   }
 ]

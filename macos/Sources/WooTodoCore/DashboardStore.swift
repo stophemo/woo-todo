@@ -5,6 +5,7 @@ import Foundation
 public final class DashboardStore: ObservableObject {
     @Published public private(set) var allTasks: [TodoTask] = []
     @Published public private(set) var categories: [TaskCategory] = TaskCategory.defaults
+    @Published public private(set) var archivedCategoryNames: [String: String] = [:]
     @Published public private(set) var statistics: StatisticsSnapshot = .empty
     @Published public private(set) var trashedTasks: [TrashedTask] = []
     @Published public private(set) var trashedCount = 0
@@ -19,15 +20,23 @@ public final class DashboardStore: ObservableObject {
     private let repository: TaskRepository
     private let statisticsEngine: StatisticsEngine
     private let now: () -> Date
+    private let categoryLimitProvider: () -> Int
 
     public init(
         repository: TaskRepository,
         statisticsEngine: StatisticsEngine = StatisticsEngine(),
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        categoryLimitProvider: @escaping () -> Int = { TaskCategory.defaultMaximumCount }
     ) {
         self.repository = repository
         self.statisticsEngine = statisticsEngine
         self.now = now
+        self.categoryLimitProvider = categoryLimitProvider
+    }
+
+    /// 当前允许新建的标签数量；调低后不会删除已有标签。
+    public var categoryLimit: Int {
+        TaskCategory.clampMaximumCount(categoryLimitProvider())
     }
 
     public var sections: [TaskListSection] {
@@ -53,7 +62,11 @@ public final class DashboardStore: ObservableObject {
     }
 
     public func categoryName(for id: String) -> String {
-        TaskCategory.resolveName(id: id, categories: categories)
+        TaskCategory.resolveName(
+            id: id,
+            categories: categories,
+            archivedNames: archivedCategoryNames
+        )
     }
 
     public func reload() {
@@ -64,6 +77,11 @@ public final class DashboardStore: ObservableObject {
             let loaded = try repository.fetchAll()
             allTasks = loaded
             categories = TaskCategory.normalizeList(try repository.fetchCategories())
+            archivedCategoryNames = Dictionary(
+                uniqueKeysWithValues: try repository.fetchArchivedCategories().map {
+                    ($0.category.id, $0.category.name)
+                }
+            )
             referenceDate = date
             trashedCount = (try? repository.trashCount()) ?? trashedCount
             // 统计只在用户打开过统计页后才计算；第一次打开前不产生趋势与分布开销。
@@ -210,9 +228,15 @@ public final class DashboardStore: ObservableObject {
     public func updateCategories(_ categories: [TaskCategory]) {
         let normalized = TaskCategory.normalizeList(categories)
         mutate {
+            let known = Set(self.categories.map(\.id))
+            let addsNewCategory = normalized.contains { !known.contains($0.id) }
+            // 调低上限后，改名、排序或删除仍然可用；只拦截继续新增。
+            guard !addsNewCategory || normalized.count <= categoryLimit else {
+                throw TaskValidationError.categoryLimitReached(limit: categoryLimit)
+            }
             let date = now()
-            let known = Set(normalized.map(\.id))
-            for category in self.categories where !known.contains(category.id) {
+            let knownAfterSave = Set(normalized.map(\.id))
+            for category in self.categories where !knownAfterSave.contains(category.id) {
                 _ = try repository.reassignPendingCategory(
                     from: category.id,
                     to: TaskCategory.inboxID,
@@ -221,6 +245,20 @@ public final class DashboardStore: ObservableObject {
             }
             try repository.saveCategories(normalized)
         }
+    }
+
+    /// 删除所有没有任务使用的自定义标签，返回删除数量。回收站任务也算使用。
+    @discardableResult
+    public func removeEmptyCategories() -> Int {
+        guard let trash = try? repository.fetchTrash() else { return 0 }
+        let used = Set((allTasks + trash.map(\.task)).map(\.categoryID))
+        let removable = categories.filter {
+            $0.id != TaskCategory.inboxID && !used.contains($0.id)
+        }
+        guard !removable.isEmpty else { return 0 }
+        let removableIDs = Set(removable.map(\.id))
+        updateCategories(categories.filter { !removableIDs.contains($0.id) })
+        return removable.count
     }
 
     public func clearHistory(ids: Set<UUID>? = nil) {

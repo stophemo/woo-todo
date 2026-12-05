@@ -1,5 +1,21 @@
 import Foundation
 
+public struct ArchivedTaskCategory: Equatable, Sendable {
+    public let category: TaskCategory
+    public let deletedAt: Date
+    public let reassignedPendingTaskIDs: [UUID]
+
+    public init(
+        category: TaskCategory,
+        deletedAt: Date,
+        reassignedPendingTaskIDs: [UUID]
+    ) {
+        self.category = category
+        self.deletedAt = deletedAt
+        self.reassignedPendingTaskIDs = reassignedPendingTaskIDs
+    }
+}
+
 public protocol TaskRepository: AnyObject {
     func fetchAll() throws -> [TodoTask]
     func deletedTaskIDs() throws -> Set<UUID>
@@ -22,6 +38,10 @@ public protocol TaskRepository: AnyObject {
     func saveCategories(_ categories: [TaskCategory]) throws
     @discardableResult
     func reassignPendingCategory(from: String, to: String, at date: Date) throws -> Int
+    /// 已删除标签的归档；用于恢复标签和回显历史任务的原标签名。
+    func fetchArchivedCategories() throws -> [ArchivedTaskCategory]
+    /// 标签改名历史：tagId -> 旧名称（按时间从早到晚）。
+    func fetchCategoryNameHistory() throws -> [String: [String]]
 }
 
 public extension TaskRepository {
@@ -49,4 +69,8 @@ public extension TaskRepository {
     func reassignPendingCategory(from: String, to: String, at date: Date) throws -> Int {
         0
     }
+
+    func fetchArchivedCategories() throws -> [ArchivedTaskCategory] { [] }
+
+    func fetchCategoryNameHistory() throws -> [String: [String]] { [:] }
 }

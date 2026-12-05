@@ -3,6 +3,7 @@ import WooTodoCore
 
 enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case display
+    case tags
     case reminders
     case shortcuts
     case sync
@@ -14,6 +15,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .display: "显示"
+        case .tags: "标签"
         case .reminders: "提醒"
         case .shortcuts: "快捷键"
         case .sync: "跨设备"
@@ -25,6 +27,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     var systemImage: String {
         switch self {
         case .display: "textformat"
+        case .tags: "tag"
         case .reminders: "bell"
         case .shortcuts: "command"
         case .sync: "laptopcomputer.and.iphone"
@@ -46,6 +49,7 @@ final class SettingsNavigation: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var syncSettingsStore: SyncSettingsStore
     @ObservedObject var dayCounterStore: DayCounterStore
+    @ObservedObject var tagLimitSettingsStore: TagLimitSettingsStore
     @ObservedObject var dailyDigestSettingsStore: DailyDigestSettingsStore
     @ObservedObject var shortcutSettingsStore: ShortcutSettingsStore
     @ObservedObject var mcpSettingsStore: MCPSettingsStore
@@ -111,6 +115,8 @@ struct SettingsView: View {
         switch navigation.selection {
         case .display:
             DayCounterSettingsView(store: dayCounterStore)
+        case .tags:
+            TagSettingsView(store: tagLimitSettingsStore)
         case .reminders:
             ReminderSettingsView(digestStore: dailyDigestSettingsStore)
         case .shortcuts:

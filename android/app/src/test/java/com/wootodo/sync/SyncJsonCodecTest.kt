@@ -242,7 +242,7 @@ class SyncJsonCodecTest {
                 ),
             ),
             payload(listOf(QuestLineDefinition("inbox", "", 0))),
-            payload((0 until 9).map { QuestLineDefinition("c$it", "分类$it", it) }),
+            payload((0 until 201).map { QuestLineDefinition("c$it", "分类$it", it) }),
         )
         invalid.forEach { value ->
             assertThrows(Exception::class.java) {
@@ -253,6 +253,12 @@ class SyncJsonCodecTest {
                 )
             }
         }
+        val nine = JSONObject(
+            SyncJsonCodec.encodeTaskPayload(
+                payload((0 until 9).map { QuestLineDefinition("c$it", "分类$it", it) }),
+            ),
+        )
+        assertTrue(SyncJsonCodec.decodeTaskPayload(nine.toString()) is DisplayConfigurationPayload)
         assertTrue(SyncJsonCodec.decodeTaskPayload(valid.toString()) is DisplayConfigurationPayload)
     }
 

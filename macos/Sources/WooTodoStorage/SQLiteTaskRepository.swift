@@ -532,6 +532,18 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
         try withLock {
             try execute("BEGIN IMMEDIATE TRANSACTION")
             do {
+                let previous = try queryCategories()
+                let archiveDate = Date()
+                try archiveRemovedCategories(
+                    previous: previous,
+                    keeping: normalized,
+                    at: archiveDate
+                )
+                try recordCategoryRenames(
+                    previous: previous,
+                    current: normalized,
+                    at: archiveDate
+                )
                 try execute("DELETE FROM task_categories")
                 let statement = try prepare(
                     """
@@ -604,8 +616,182 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             value.updatedAt = date
             return value
         }
+        if let category = try queryCategories().first(where: { $0.id == from }) {
+            try archiveCategory(
+                category,
+                deletedAt: date,
+                taskIDs: updated.map(\.id)
+            )
+        }
         try save(updated)
         return updated.count
+    }
+
+    public func fetchArchivedCategories() throws -> [ArchivedTaskCategory] {
+        try withLock {
+            let statement = try prepare(
+                """
+                SELECT a.id, a.name, a.sort_order, a.deleted_at, a.reassigned_task_ids
+                FROM task_category_archive a
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM task_categories c WHERE c.id = a.id
+                )
+                ORDER BY a.deleted_at DESC, a.sort_order ASC, a.id ASC
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            var values: [ArchivedTaskCategory] = []
+            var result = sqlite3_step(statement)
+            while result == SQLITE_ROW {
+                let id = text(at: 0, from: statement)
+                let name = text(at: 1, from: statement)
+                let order = Int(sqlite3_column_int64(statement, 2))
+                let deletedAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))
+                guard let category = try? TaskCategory(id: id, name: name, order: order) else {
+                    result = sqlite3_step(statement)
+                    continue
+                }
+                values.append(ArchivedTaskCategory(
+                    category: category,
+                    deletedAt: deletedAt,
+                    reassignedPendingTaskIDs: Self.decodeTaskIDs(
+                        text(at: 4, from: statement)
+                    )
+                ))
+                result = sqlite3_step(statement)
+            }
+            guard result == SQLITE_DONE else { throw statementError() }
+            return values
+        }
+    }
+
+    public func fetchCategoryNameHistory() throws -> [String: [String]] {
+        try withLock {
+            let statement = try prepare(
+                """
+                SELECT tag_id, old_name
+                FROM task_category_name_history
+                ORDER BY changed_at ASC, rowid ASC
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            var values: [String: [String]] = [:]
+            var result = sqlite3_step(statement)
+            while result == SQLITE_ROW {
+                let tagID = text(at: 0, from: statement)
+                let oldName = text(at: 1, from: statement)
+                values[tagID, default: []].append(oldName)
+                result = sqlite3_step(statement)
+            }
+            guard result == SQLITE_DONE else { throw statementError() }
+            return values
+        }
+    }
+
+    private func archiveRemovedCategories(
+        previous: [TaskCategory],
+        keeping: [TaskCategory],
+        at date: Date
+    ) throws {
+        let kept = Set(keeping.map(\.id))
+        for category in previous where !kept.contains(category.id) {
+            let taskIDs = try pendingTaskIDs(categoryID: category.id)
+            try archiveCategory(category, deletedAt: date, taskIDs: taskIDs)
+        }
+    }
+
+    private func archiveCategory(
+        _ category: TaskCategory,
+        deletedAt: Date,
+        taskIDs: [UUID]
+    ) throws {
+        var merged = try archivedTaskIDs(categoryID: category.id)
+        var seen = Set(merged)
+        for id in taskIDs where seen.insert(id).inserted {
+            merged.append(id)
+        }
+        let encoded = (try? JSONEncoder().encode(merged.map(\.uuidString)))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let statement = try prepare(
+            """
+            INSERT OR REPLACE INTO task_category_archive(
+                id, name, sort_order, deleted_at, reassigned_task_ids
+            ) VALUES (?, ?, ?, ?, ?)
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        try bind([
+            .text(category.id),
+            .text(category.name),
+            .integer(Int64(category.order)),
+            .double(deletedAt.timeIntervalSince1970),
+            .text(encoded),
+        ], to: statement)
+        guard sqlite3_step(statement) == SQLITE_DONE else { throw statementError() }
+    }
+
+    private func recordCategoryRenames(
+        previous: [TaskCategory],
+        current: [TaskCategory],
+        at date: Date
+    ) throws {
+        let previousNames = Dictionary(
+            uniqueKeysWithValues: previous.map { ($0.id, $0.name) }
+        )
+        for category in current {
+            guard let oldName = previousNames[category.id], oldName != category.name else {
+                continue
+            }
+            let statement = try prepare(
+                """
+                INSERT INTO task_category_name_history(tag_id, old_name, changed_at)
+                VALUES (?, ?, ?)
+                """
+            )
+            defer { sqlite3_finalize(statement) }
+            try bind([
+                .text(category.id),
+                .text(oldName),
+                .double(date.timeIntervalSince1970),
+            ], to: statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw statementError() }
+        }
+    }
+
+    private func archivedTaskIDs(categoryID: String) throws -> [UUID] {
+        let statement = try prepare(
+            "SELECT reassigned_task_ids FROM task_category_archive WHERE id = ?"
+        )
+        defer { sqlite3_finalize(statement) }
+        try bind([.text(categoryID)], to: statement)
+        guard sqlite3_step(statement) == SQLITE_ROW else { return [] }
+        return Self.decodeTaskIDs(text(at: 0, from: statement))
+    }
+
+    private func pendingTaskIDs(categoryID: String) throws -> [UUID] {
+        let statement = try prepare(
+            "SELECT id FROM tasks WHERE status = 'pending' AND tier = ? ORDER BY created_at, id"
+        )
+        defer { sqlite3_finalize(statement) }
+        try bind([.text(categoryID)], to: statement)
+        var values: [UUID] = []
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            if let id = UUID(uuidString: text(at: 0, from: statement)) {
+                values.append(id)
+            }
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else { throw statementError() }
+        return values
+    }
+
+    private static func decodeTaskIDs(_ value: String) -> [UUID] {
+        guard let data = value.data(using: .utf8),
+              let strings = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return strings.compactMap(UUID.init(uuidString:))
     }
 
     private func queryCategories() throws -> [TaskCategory] {
@@ -873,6 +1059,26 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             )
             """
         )
+        try execute(
+            """
+            CREATE TABLE IF NOT EXISTS task_category_archive (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL,
+                deleted_at REAL NOT NULL,
+                reassigned_task_ids TEXT NOT NULL DEFAULT '[]'
+            )
+            """
+        )
+        try execute(
+            """
+            CREATE TABLE IF NOT EXISTS task_category_name_history (
+                tag_id TEXT NOT NULL,
+                old_name TEXT NOT NULL,
+                changed_at REAL NOT NULL
+            )
+            """
+        )
         let now = Date().timeIntervalSince1970
         for category in TaskCategory.defaults {
             try execute(
@@ -892,7 +1098,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             )
             """
         )
-        try execute("PRAGMA user_version = 10")
+        try execute("PRAGMA user_version = 11")
     }
 
     public func displayConfiguration() throws -> WireDisplayConfigurationPayload? {
@@ -1114,6 +1320,8 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 try execute("DELETE FROM tasks")
                 try execute("DELETE FROM trash_tasks")
                 try execute("DELETE FROM task_categories")
+                try execute("DELETE FROM task_category_archive")
+                try execute("DELETE FROM task_category_name_history")
                 try resetSyncMetadata()
                 try execute("COMMIT")
                 syncConfiguration = nil
@@ -2314,6 +2522,10 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 )
             }
         )
+        let previous = try queryCategories()
+        let archiveDate = Date()
+        try archiveRemovedCategories(previous: previous, keeping: categories, at: archiveDate)
+        try recordCategoryRenames(previous: previous, current: categories, at: archiveDate)
         try execute("DELETE FROM task_categories")
         let statement = try prepare(
             """

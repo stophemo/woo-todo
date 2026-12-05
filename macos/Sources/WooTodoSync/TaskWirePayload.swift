@@ -12,11 +12,13 @@ public struct WireQuestLineDefinition: Codable, Equatable, Sendable {
     public let name: String
     public let order: Int
 
+    public static let maximumCount = 200
+
     public init(id: String, name: String, order: Int) throws {
         guard Self.isValidID(id),
               (1...12).contains(name.unicodeScalars.count),
               !name.contains(where: { $0.isNewline }),
-              (0...63).contains(order) else {
+              (0..<WireQuestLineDefinition.maximumCount).contains(order) else {
             throw TaskPayloadValidationError.invalidField("questLines")
         }
         self.id = id
@@ -468,7 +470,7 @@ public struct WireDisplayConfigurationPayload: Codable, Equatable, Sendable {
             throw TaskPayloadValidationError.invalidField("displayConfiguration")
         }
         if !questLines.isEmpty {
-            guard questLines.count <= 8 else {
+            guard questLines.count <= WireQuestLineDefinition.maximumCount else {
                 throw TaskPayloadValidationError.invalidField("questLines")
             }
             var ids = Set<String>()

@@ -38,7 +38,8 @@ struct TaskWirePayloadTests {
         #expect(displayConfiguration.startDate == "2020-01-01")
         #expect(displayConfiguration.deadlineDate == "2026-12-31")
         #expect(displayConfiguration.questLines.map(\.id) == [
-            "inbox", "main", "side", "extra", "work",
+            "inbox", "main", "side", "extra", "work", "study", "health",
+            "finance", "ideas", "life", "onboarding", "debt",
         ])
 
         for payload in payloads {

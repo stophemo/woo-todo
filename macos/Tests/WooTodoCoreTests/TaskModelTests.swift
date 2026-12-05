@@ -146,13 +146,22 @@ struct TaskModelTests {
         }
 
         let full = TaskCategory.normalizeList(
-            (1...7).map { index in
+            (1...31).map { index in
                 try! TaskCategory(id: "c\(index)", name: "标签\(index)", order: index)
             }
         )
-        #expect(full.count == 8)
-        #expect(throws: TaskValidationError.categoryLimitReached) {
+        #expect(full.count == 32)
+        #expect(throws: TaskValidationError.categoryLimitReached(limit: 32)) {
             try TaskCategory.resolveInput("新标签", categories: full)
+        }
+        let raised = try TaskCategory.resolveInput(
+            "新标签",
+            categories: full,
+            maximumCount: 33
+        )
+        guard case .create = raised else {
+            Issue.record("提高上限后应允许创建第 33 个标签")
+            return
         }
     }
 
@@ -172,24 +181,24 @@ struct TaskModelTests {
         #expect(normalized.map(\.order) == [0, 1, 2])
     }
 
-    @Test("分类超过上限时仍保留未分类兜底")
+    @Test("分类达到硬上限时仍保留未分类兜底")
     func categoryNormalizationKeepsInboxOverLimit() throws {
-        let customs = try (1...8).map { index in
+        let customs = try (1...200).map { index in
             try TaskCategory(
                 id: "c\(index)",
                 name: "标签\(index)",
-                order: index - 1
+                order: 0
             )
         }
         let inbox = try TaskCategory(
             id: TaskCategory.inboxID,
             name: "未分类",
-            order: 8
+            order: 0
         )
 
         let normalized = TaskCategory.normalizeList(customs + [inbox])
 
-        #expect(normalized.count == TaskCategory.maximumCount)
+        #expect(normalized.count == TaskCategory.maximumAllowedCount)
         #expect(normalized.contains(where: { $0.id == TaskCategory.inboxID }))
     }
 

@@ -393,7 +393,7 @@ pub struct WireQuestLine {
 
 impl WireQuestLine {
     pub const MAXIMUM_NAME_CHARS: usize = 12;
-    pub const MAXIMUM_ORDER: i32 = 63;
+    pub const MAXIMUM_ORDER: i32 = 199;
 
     pub fn new(id: impl Into<String>, name: impl Into<String>, order: i32) -> CoreResult<Self> {
         let value = Self {

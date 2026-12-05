@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var todayStore: TodayStore?
     private var syncSettingsStore: SyncSettingsStore?
     private var dayCounterStore: DayCounterStore?
+    private var tagLimitSettingsStore: TagLimitSettingsStore?
     private var dailyDigestSettingsStore: DailyDigestSettingsStore?
     private var shortcutSettingsStore: ShortcutSettingsStore?
     private var mcpSettingsStore: MCPSettingsStore?
@@ -64,7 +65,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 defaults: runtime.defaults,
                 legacyNotice: legacyNotice
             )
-            let store = TodayStore(repository: repository)
+            let tagLimitSettingsStore = TagLimitSettingsStore(defaults: runtime.defaults)
+            tagLimitSettingsStore.onChange = { [weak self] _ in
+                self?.todayStore?.reload()
+                self?.mainWindowController?.reloadIfVisible()
+            }
+            let store = TodayStore(
+                repository: repository,
+                categoryLimitProvider: { [weak tagLimitSettingsStore] in
+                    tagLimitSettingsStore?.limit ?? TagLimitSettingsStore.defaultLimit
+                }
+            )
             let mcpSettingsStore = MCPSettingsStore(
                 store: store,
                 repository: repository,
@@ -172,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             todayStore = store
             self.syncSettingsStore = syncSettingsStore
             self.dayCounterStore = dayCounterStore
+            self.tagLimitSettingsStore = tagLimitSettingsStore
             self.dailyDigestSettingsStore = dailyDigestSettingsStore
             self.shortcutSettingsStore = shortcutSettingsStore
             self.mcpSettingsStore = mcpSettingsStore
@@ -414,7 +426,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard let repository, let dayCounterStore else { return }
 
-        let store = DashboardStore(repository: repository)
+        let store = DashboardStore(
+            repository: repository,
+            categoryLimitProvider: { [weak self] in
+                self?.tagLimitSettingsStore?.limit ?? TagLimitSettingsStore.defaultLimit
+            }
+        )
         store.onTasksChanged = { [weak self] in
             self?.todayStore?.reload()
             self?.syncSettingsStore?.requestSync(.localChange)
@@ -444,6 +461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard let syncSettingsStore,
               let dayCounterStore,
+              let tagLimitSettingsStore,
               let dailyDigestSettingsStore,
               let shortcutSettingsStore,
               let mcpSettingsStore,
@@ -452,6 +470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = SettingsWindowController(
             syncSettingsStore: syncSettingsStore,
             dayCounterStore: dayCounterStore,
+            tagLimitSettingsStore: tagLimitSettingsStore,
             dailyDigestSettingsStore: dailyDigestSettingsStore,
             shortcutSettingsStore: shortcutSettingsStore,
             mcpSettingsStore: mcpSettingsStore,

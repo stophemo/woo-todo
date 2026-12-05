@@ -20,15 +20,15 @@ class TaskCategoriesTest {
     }
 
     @Test
-    fun `超过上限时仍保留未分类兜底`() {
-        val customs = (1..8).map { index ->
-            TaskCategory("c$index", "标签$index", index - 1)
+    fun `超过同步硬上限时仍保留未分类兜底`() {
+        val customs = (1..200).map { index ->
+            TaskCategory("c$index", "标签$index", 0)
         }
         val normalized = TaskCategories.normalizeList(
-            customs + TaskCategory(TaskCategories.INBOX_ID, "未分类", 8),
+            customs + TaskCategory(TaskCategories.INBOX_ID, "未分类", 0),
         )
 
-        assertEquals(TaskCategories.MAXIMUM_COUNT, normalized.size)
+        assertEquals(TaskCategories.MAXIMUM_SYNCED_COUNT, normalized.size)
         assertTrue(normalized.any { it.id == TaskCategories.INBOX_ID })
     }
 

@@ -34,7 +34,8 @@ struct TodayView: View {
             FullTaskEditorView(
                 mode: .create,
                 categories: store.categories,
-                persistCategories: { store.updateCategories($0) }
+                persistCategories: { store.updateCategories($0) },
+                categoryLimit: store.categoryLimit
             ) { input in
                 store.add(
                     title: input.title,
@@ -50,7 +51,8 @@ struct TodayView: View {
             FullTaskEditorView(
                 mode: .edit(task),
                 categories: store.categories,
-                persistCategories: { store.updateCategories($0) }
+                persistCategories: { store.updateCategories($0) },
+                categoryLimit: store.categoryLimit
             ) { input in
                 store.edit(
                     id: task.id,

@@ -45,7 +45,7 @@ struct AppRuntimeConfiguration {
             return .main(.statistics)
         case "trash":
             return .main(.trash)
-        case "display", "shortcuts", "sync", "mcp", "localData":
+        case "display", "tags", "shortcuts", "sync", "mcp", "localData":
             guard let section = SettingsSection(rawValue: screen) else {
                 throw AppRuntimeConfigurationError.invalidUITestScreen(screen)
             }

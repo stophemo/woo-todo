@@ -71,7 +71,8 @@ struct MCPServerTests {
             "add_task", "list_tasks", "list_tags", "get_task", "update_task",
             "complete_task", "reopen_task", "abandon_task", "delete_task",
             "list_trash", "restore_task", "purge_trash", "create_tag",
-            "rename_tag", "delete_tag", "reorder_tags", "get_statistics",
+            "rename_tag", "delete_tag", "reorder_tags", "cleanup_empty_tags",
+            "list_deleted_tags", "restore_tag", "get_statistics",
             "clear_history",
         ])
         for tool in tools {
@@ -840,6 +841,188 @@ struct MCPServerTests {
         #expect(cannotRenameFallback.isError)
     }
 
+    @Test("标签上限默认 32，第 33 个返回结构化错误")
+    func tagLimitReturnsStructuredError() async throws {
+        let repository = MCPTestRepository()
+        let store = TodayStore(repository: repository)
+        let handler = makeHandler(store: store, repository: repository)
+
+        for index in 1...31 {
+            let response = try await callTool(
+                "create_tag",
+                arguments: ["name": "标签\(index)"],
+                handler: handler
+            )
+            #expect(!response.isError)
+        }
+        #expect(try repository.fetchCategories().count == 32)
+
+        let added = try await callTool(
+            "add_task",
+            arguments: ["title": "保留任务"],
+            handler: handler
+        )
+        let taskID = try #require(try task(in: added)["id"] as? String)
+
+        let rejected = try await callTool(
+            "create_tag",
+            arguments: ["name": "第33个"],
+            handler: handler
+        )
+        #expect(rejected.isError)
+        let errorPayload = try structured(of: rejected)
+        #expect(errorPayload["code"] as? String == "TAG_LIMIT_REACHED")
+        #expect(errorPayload["limit"] as? Int == 32)
+        let current = try #require(errorPayload["current"] as? [String])
+        #expect(current.count == 32)
+        #expect(current.first == "未分类")
+        #expect(rejected.text.contains("未分类"))
+        #expect(rejected.text.contains("标签31"))
+
+        // 隐式创建路径必须使用同一上限和同一错误结构。
+        let implicit = try await callTool(
+            "update_task",
+            arguments: [
+                "taskId": taskID,
+                "tag": "隐式新标签",
+            ],
+            handler: handler
+        )
+        #expect(implicit.isError)
+        #expect(try structured(of: implicit)["code"] as? String == "TAG_LIMIT_REACHED")
+        #expect(try repository.fetchCategories().count == 32)
+    }
+
+    @Test("标签上限可配置为 1–200，调低不删除已有标签")
+    func tagLimitClampsConfiguration() async throws {
+        let repository = MCPTestRepository()
+        repository.categories = TaskCategory.normalizeList([
+            try TaskCategory(id: "work", name: "工作", order: 0),
+        ])
+        let store = TodayStore(repository: repository, categoryLimitProvider: { 1 })
+        let handler = makeHandler(store: store, repository: repository)
+
+        #expect(store.categoryLimit == 1)
+        #expect(try repository.fetchCategories().count == 2)
+        let rejected = try await callTool(
+            "create_tag",
+            arguments: ["name": "新标签"],
+            handler: handler
+        )
+        #expect(rejected.isError)
+        #expect(try structured(of: rejected)["limit"] as? Int == 1)
+        #expect(try repository.fetchCategories().count == 2)
+
+        let expanded = TodayStore(
+            repository: repository,
+            categoryLimitProvider: { 200 }
+        )
+        #expect(expanded.categoryLimit == 200)
+        #expect(TaskCategory.clampMaximumCount(0) == 1)
+        #expect(TaskCategory.clampMaximumCount(201) == 200)
+    }
+
+    @Test("删除标签可恢复，历史标签名与改名历史不丢失")
+    func tagRestoreAndHistory() async throws {
+        let repository = MCPTestRepository()
+        repository.categories = TaskCategory.normalizeList([
+            try TaskCategory(id: "work", name: "工作", order: 0),
+        ])
+        repository.tasks = [
+            try TodoTask(title: "进行中", categoryID: "work", createdAt: testNow),
+            try TodoTask(
+                title: "已完成",
+                categoryID: "work",
+                status: .completed,
+                createdAt: testNow,
+                completedAt: testNow
+            ),
+        ]
+        let store = TodayStore(repository: repository, now: { testNow })
+        let handler = makeHandler(
+            store: store,
+            repository: repository,
+            now: { testNow }
+        )
+
+        _ = try await callTool(
+            "rename_tag",
+            arguments: ["oldName": "工作", "newName": "项目"],
+            handler: handler
+        )
+        let listed = try await callTool("list_tags", handler: handler)
+        let work = try #require(
+            try tags(in: listed).first(where: { $0["id"] as? String == "work" })
+        )
+        #expect(work["name"] as? String == "项目")
+        #expect(work["previousNames"] as? [String] == ["工作"])
+
+        let removed = try await callTool(
+            "delete_tag",
+            arguments: ["name": "项目"],
+            handler: handler
+        )
+        #expect(removed.structured?["reassignedPendingTasks"] as? Int == 1)
+
+        let deleted = try await callTool("list_deleted_tags", handler: handler)
+        let archived = try #require(
+            try tags(in: deleted).first(where: { $0["id"] as? String == "work" })
+        )
+        #expect(archived["name"] as? String == "项目")
+        #expect(archived["reassignedPendingTasks"] as? Int == 1)
+        #expect(archived["previousNames"] as? [String] == ["工作"])
+
+        // 历史任务仍能按 tagId 显示已删除标签的名称。
+        let history = try await callTool(
+            "list_tasks",
+            arguments: ["status": "history"],
+            handler: handler
+        )
+        let completed = try #require(try tasks(in: history).first)
+        #expect(completed["tagId"] as? String == "work")
+        #expect(completed["tag"] as? String == "项目")
+
+        let restored = try await callTool(
+            "restore_tag",
+            arguments: ["tagId": "work"],
+            handler: handler
+        )
+        #expect(restored.structured?["changed"] as? Bool == true)
+        #expect(restored.structured?["restoredPendingTasks"] as? Int == 1)
+        let restoredTag = try #require(restored.structured?["tag"] as? [String: Any])
+        #expect(restoredTag["id"] as? String == "work")
+        #expect(
+            repository.tasks.first(where: { $0.title == "进行中" })?.categoryID == "work"
+        )
+    }
+
+    @Test("清理空标签只删除没有任务使用的标签")
+    func cleanupEmptyTags() async throws {
+        let repository = MCPTestRepository()
+        repository.tasks = [
+            try TodoTask(title: "使用中", categoryID: "work", createdAt: testNow),
+        ]
+        repository.categories = TaskCategory.normalizeList([
+            try TaskCategory(id: "work", name: "工作", order: 0),
+        ])
+        let handler = makeHandler(repository: repository, now: { testNow })
+
+        _ = try await callTool(
+            "create_tag",
+            arguments: ["name": "空标签"],
+            handler: handler
+        )
+        let cleaned = try await callTool("cleanup_empty_tags", handler: handler)
+        #expect(cleaned.structured?["removedCount"] as? Int == 1)
+        #expect(cleaned.structured?["reassignedPendingTasks"] as? Int == 0)
+        #expect(try repository.fetchCategories().map(\.name) == ["未分类", "工作"])
+
+        let again = try await callTool("cleanup_empty_tags", handler: handler)
+        #expect(again.structured?["removedCount"] as? Int == 0)
+        let deleted = try await callTool("list_deleted_tags", handler: handler)
+        #expect(try tags(in: deleted).map { $0["name"] as? String } == ["空标签"])
+    }
+
     @Test("get_statistics 返回完成概览与标签分布")
     func statisticsSummary() async throws {
         let repository = MCPTestRepository()
@@ -976,6 +1159,100 @@ struct MCPServerTests {
         #expect(restoredID != id)
         #expect(try repository.fetchAll().count == 1)
         #expect(try repository.fetchTrash().isEmpty)
+    }
+
+    @Test("真实 SQLite 仓储持久化标签归档、改名历史与恢复")
+    func realSQLiteTagArchive() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("woo-mcp-tags-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let repository = try SQLiteTaskRepository(
+            databaseURL: directory.appendingPathComponent("tasks.sqlite")
+        )
+        let store = TodayStore(repository: repository)
+        store.reload()
+        let handler = makeHandler(
+            store: store,
+            repository: repository,
+            now: { testNow }
+        )
+
+        let pending = try await callTool(
+            "add_task",
+            arguments: ["title": "待办", "tag": "工作"],
+            handler: handler
+        )
+        let pendingID = try #require(try task(in: pending)["id"] as? String)
+        let history = try await callTool(
+            "add_task",
+            arguments: ["title": "历史", "tag": "工作"],
+            handler: handler
+        )
+        let historyID = try #require(try task(in: history)["id"] as? String)
+        _ = try await callTool(
+            "complete_task",
+            arguments: ["taskId": historyID],
+            handler: handler
+        )
+        let workID = try #require(
+            try repository.fetchCategories().first(where: { $0.name == "工作" })?.id
+        )
+
+        _ = try await callTool(
+            "rename_tag",
+            arguments: ["oldName": "工作", "newName": "项目"],
+            handler: handler
+        )
+        let removed = try await callTool(
+            "delete_tag",
+            arguments: ["name": "项目"],
+            handler: handler
+        )
+        #expect(removed.structured?["reassignedPendingTasks"] as? Int == 1)
+        #expect(try repository.fetchArchivedCategories().count == 1)
+
+        let deleted = try await callTool("list_deleted_tags", handler: handler)
+        let archived = try #require(
+            try tags(in: deleted).first(where: { $0["id"] as? String == workID })
+        )
+        #expect(archived["name"] as? String == "项目")
+        #expect(archived["previousNames"] as? [String] == ["工作"])
+        #expect(archived["reassignedPendingTasks"] as? Int == 1)
+
+        let historyTasks = try await callTool(
+            "list_tasks",
+            arguments: ["status": "history"],
+            handler: handler
+        )
+        #expect(try tasks(in: historyTasks).first?["tag"] as? String == "项目")
+        let pendingAfterDelete = try await callTool(
+            "get_task",
+            arguments: ["taskId": pendingID],
+            handler: handler
+        )
+        #expect(try task(in: pendingAfterDelete)["tag"] as? String == "未分类")
+
+        let restored = try await callTool(
+            "restore_tag",
+            arguments: ["tagId": workID],
+            handler: handler
+        )
+        #expect(restored.structured?["restoredPendingTasks"] as? Int == 1)
+        let restoredPending = try #require(
+            try repository.fetchAll().first(where: { $0.id.uuidString == pendingID })
+        )
+        #expect(restoredPending.categoryID == workID)
+        let tagsAfterRestore = try await callTool("list_tags", handler: handler)
+        let work = try #require(
+            try tags(in: tagsAfterRestore).first(where: { $0["id"] as? String == workID })
+        )
+        #expect(work["name"] as? String == "项目")
+        #expect(work["previousNames"] as? [String] == ["工作"])
     }
 
     private var testNow: Date {
@@ -1147,6 +1424,8 @@ private final class MCPTestRepository: TaskRepository {
     var tasks: [TodoTask] = []
     var categories: [TaskCategory] = TaskCategory.defaults
     var trash: [TrashedTask] = []
+    var archived: [ArchivedTaskCategory] = []
+    var categoryNameHistory: [String: [String]] = [:]
 
     func fetchAll() throws -> [TodoTask] { tasks }
 
@@ -1222,17 +1501,58 @@ private final class MCPTestRepository: TaskRepository {
     func fetchCategories() throws -> [TaskCategory] { categories }
 
     func saveCategories(_ categories: [TaskCategory]) throws {
+        let kept = Set(categories.map(\.id))
+        for old in self.categories where !kept.contains(old.id) {
+            archive(old, taskIDs: [])
+        }
+        let previousNames = Dictionary(
+            uniqueKeysWithValues: self.categories.map { ($0.id, $0.name) }
+        )
+        for category in categories {
+            if let old = previousNames[category.id], old != category.name {
+                categoryNameHistory[category.id, default: []].append(old)
+            }
+        }
         self.categories = categories
     }
 
     func reassignPendingCategory(from: String, to: String, at date: Date) throws -> Int {
         var count = 0
+        var moved: [UUID] = []
         for index in tasks.indices where tasks[index].status == .pending
             && tasks[index].categoryID == from {
             tasks[index].categoryID = to
             tasks[index].updatedAt = date
+            moved.append(tasks[index].id)
             count += 1
         }
+        if let category = categories.first(where: { $0.id == from }) {
+            archive(category, taskIDs: moved)
+        }
         return count
+    }
+
+    func fetchArchivedCategories() throws -> [ArchivedTaskCategory] {
+        let active = Set(categories.map(\.id))
+        return archived.filter { !active.contains($0.category.id) }
+    }
+
+    func fetchCategoryNameHistory() throws -> [String: [String]] {
+        categoryNameHistory
+    }
+
+    private func archive(_ category: TaskCategory, taskIDs: [UUID]) {
+        let existing = archived.first(where: { $0.category.id == category.id })
+        var ids = existing?.reassignedPendingTaskIDs ?? []
+        var seen = Set(ids)
+        for id in taskIDs where seen.insert(id).inserted {
+            ids.append(id)
+        }
+        archived.removeAll { $0.category.id == category.id }
+        archived.append(ArchivedTaskCategory(
+            category: category,
+            deletedAt: Date(),
+            reassignedPendingTaskIDs: ids
+        ))
     }
 }

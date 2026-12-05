@@ -32,16 +32,19 @@ struct FullTaskEditorView: View {
 
     let mode: FullTaskEditorMode
     let persistCategories: (([TaskCategory]) -> [TaskCategory])?
+    let categoryLimit: Int
     let save: (FullTaskInput) -> Void
 
     init(
         mode: FullTaskEditorMode,
         categories: [TaskCategory],
         persistCategories: (([TaskCategory]) -> [TaskCategory])? = nil,
+        categoryLimit: Int = TaskCategory.defaultMaximumCount,
         save: @escaping (FullTaskInput) -> Void
     ) {
         self.mode = mode
         self.persistCategories = persistCategories
+        self.categoryLimit = TaskCategory.clampMaximumCount(categoryLimit)
         self.save = save
         let resolvedCategories = categories.isEmpty ? TaskCategory.defaults : categories
         _localCategories = State(initialValue: resolvedCategories)
@@ -157,7 +160,10 @@ struct FullTaskEditorView: View {
         .padding(22)
         .frame(width: 430)
         .sheet(isPresented: $showingCategories) {
-            TaskCategorySettingsView(categories: localCategories) { updated in
+            TaskCategorySettingsView(
+                categories: localCategories,
+                categoryLimit: categoryLimit
+            ) { updated in
                 let typedName = categoryName.trimmingCharacters(in: .whitespacesAndNewlines)
                 let previous = localCategories.first(where: {
                     $0.name.compare(
@@ -217,7 +223,11 @@ struct FullTaskEditorView: View {
 
     private func resolvedCategoryID() -> String? {
         do {
-            switch try TaskCategory.resolveInput(categoryName, categories: localCategories) {
+            switch try TaskCategory.resolveInput(
+                categoryName,
+                categories: localCategories,
+                maximumCount: categoryLimit
+            ) {
             case .none:
                 return TaskCategory.inboxID
             case let .existing(category):

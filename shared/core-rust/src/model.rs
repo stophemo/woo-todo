@@ -33,7 +33,7 @@ impl QuestLine {
     pub const EXTRA_ID: &'static str = "extra";
     pub const MAXIMUM_ID_BYTES: usize = 32;
     /// 与 schema 的上限保持一致。
-    pub const MAXIMUM_DEFINITIONS: usize = 8;
+    pub const MAXIMUM_DEFINITIONS: usize = 200;
 
     pub fn new(id: impl Into<String>) -> CoreResult<Self> {
         let value = id.into();

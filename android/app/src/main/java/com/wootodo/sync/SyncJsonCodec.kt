@@ -688,8 +688,8 @@ object SyncJsonCodec {
         }
 
     private fun decodeQuestLines(value: JSONArray): List<QuestLineDefinition> {
-        if (value.length() == 0 || value.length() > 8) {
-            throw ProtocolJsonException("questLines 数量必须在 1 到 8 之间")
+        if (value.length() == 0 || value.length() > 200) {
+            throw ProtocolJsonException("questLines 数量必须在 1 到 200 之间")
         }
         return (0 until value.length()).map { index ->
             val category = value.objectAt(index)
@@ -719,7 +719,7 @@ object SyncJsonCodec {
 
     private fun validateQuestLines(categories: List<QuestLineDefinition>) {
         if (categories.isEmpty()) return
-        require(categories.size <= 8) { "任务分类数量超过上限" }
+        require(categories.size <= 200) { "任务分类数量超过上限" }
         val ids = HashSet<String>()
         val orders = HashSet<Int>()
         categories.forEach { category ->
@@ -729,7 +729,7 @@ object SyncJsonCodec {
                 category.name.hasWireCodePointLength(1..12) &&
                     !LINE_BREAK.containsMatchIn(category.name),
             ) { "任务分类名称无效" }
-            require(category.order in 0..63 && orders.add(category.order)) {
+            require(category.order in 0..199 && orders.add(category.order)) {
                 "任务分类排序值无效或重复"
             }
         }

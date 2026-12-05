@@ -241,7 +241,7 @@ struct TodayStoreTests {
         let now = date("2026-07-17T22:30:00+08:00")
         let repository = TodayMemoryRepository()
         repository.categories = TaskCategory.normalizeList(
-            (1...7).map { index in
+            (1...31).map { index in
                 try! TaskCategory(id: "c\(index)", name: "标签\(index)", order: index)
             }
         )
@@ -249,8 +249,49 @@ struct TodayStoreTests {
         store.reload()
 
         #expect(store.addCategory(named: "新标签") == nil)
-        #expect(store.errorMessage == TaskValidationError.categoryLimitReached.localizedDescription)
-        #expect(repository.categories.count == 8)
+        #expect(
+            store.errorMessage
+                == TaskValidationError.categoryLimitReached(limit: 32).localizedDescription
+        )
+        #expect(repository.categories.count == 32)
+    }
+
+    @Test("标签上限可按配置调整且调低不删除已有标签")
+    func addCategoryUsesConfigurableLimit() throws {
+        let now = date("2026-07-17T22:30:00+08:00")
+        let repository = TodayMemoryRepository()
+        repository.categories = TaskCategory.normalizeList(
+            (1...2).map { index in
+                try! TaskCategory(id: "c\(index)", name: "标签\(index)", order: index)
+            }
+        )
+        let store = TodayStore(
+            repository: repository,
+            now: { now },
+            categoryLimitProvider: { 4 }
+        )
+        store.reload()
+
+        #expect(store.categoryLimit == 4)
+        #expect(store.addCategory(named: "新标签")?.name == "新标签")
+        #expect(store.addCategory(named: "再一个") == nil)
+        #expect(
+            store.errorMessage
+                == TaskValidationError.categoryLimitReached(limit: 4).localizedDescription
+        )
+
+        let lowered = TodayStore(
+            repository: repository,
+            now: { now },
+            categoryLimitProvider: { 2 }
+        )
+        lowered.reload()
+        #expect(lowered.categories.count == 4)
+        #expect(lowered.updateCategories(lowered.categories).count == 4)
+        #expect(lowered.addCategory(named: "仍然不行") == nil)
+        let extra = try TaskCategory(id: "extra", name: "超限", order: 4)
+        #expect(lowered.updateCategories(lowered.categories + [extra]).count == 4)
+        #expect(repository.categories.contains(where: { $0.id == "extra" }) == false)
     }
 
     @Test("按名称添加标签不会改动既有待办的标签")

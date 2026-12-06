@@ -404,3 +404,18 @@ jobs:
             echo "正式 Release 中不得包含 preview 或 experimental 产物" >&2
             exit 1
           fi
+
+      - name: 刷新官网
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          test -n "$VERCEL_DEPLOY_HOOK"
+          STATUS="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...main" --jq .status)"
+          if [[ "$STATUS" != "ahead" && "$STATUS" != "identical" ]]; then
+            echo "tag 提交尚未进入 main（compare status=${STATUS}），拒绝触发官网部署" >&2
+            exit 1
+          fi
+          curl -fsS --retry 3 --retry-connrefused --max-time 30 -X POST "$VERCEL_DEPLOY_HOOK" >/dev/null
+          echo "已触发官网重新部署"

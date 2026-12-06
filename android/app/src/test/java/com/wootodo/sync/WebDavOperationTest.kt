@@ -109,6 +109,33 @@ class WebDavOperationTest {
     }
 
     @Test
+    fun `坚果云503限流不重试并返回账号级限流错误`() {
+        val requests = AtomicInteger()
+        val body = """
+            <d:error xmlns:d="DAV:" xmlns:s="http://ns.jianguoyun.com">
+              <s:exception>BlockedTemporarily</s:exception>
+              <s:message>Too many requests are received recently</s:message>
+            </d:error>
+        """.trimIndent()
+        val client = clientWith { chain ->
+            requests.incrementAndGet()
+            response(
+                chain.request(),
+                503,
+                body,
+                headers = mapOf("Retry-After" to "1200"),
+            )
+        }
+
+        val error = assertThrows(WebDavException.RateLimited::class.java) {
+            client.get(listOf("v1", "personal-vault", "ops"))
+        }
+
+        assertEquals(1_200L, error.retryAfterSeconds)
+        assertEquals(1, requests.get())
+    }
+
+    @Test
     fun `WebDAV服务连续三次503后会重试并继续创建目录`() {
         val requests = AtomicInteger()
         val client = clientWith { chain ->
@@ -165,6 +192,8 @@ class WebDavOperationTest {
     }
 
     private fun clientWith(
+        shardCache: WebDavShardCache = WebDavShardCache(),
+        clockMillis: () -> Long = { 0L },
         handler: (okhttp3.Interceptor.Chain) -> Response,
     ): WebDavClient = WebDavClient(
         account = WebDavAccount(
@@ -175,17 +204,21 @@ class WebDavOperationTest {
         httpClient = OkHttpClient.Builder().addInterceptor(handler).build(),
         retryDelaysMillis = listOf(0L, 0L, 0L),
         retrySleep = {},
+        shardCache = shardCache,
+        clockMillis = clockMillis,
     )
 
     private fun response(
         request: okhttp3.Request,
         statusCode: Int,
         body: String = "",
+        headers: Map<String, String> = emptyMap(),
     ): Response = Response.Builder()
         .request(request)
         .protocol(Protocol.HTTP_1_1)
         .code(statusCode)
         .message("test")
+        .apply { headers.forEach { (name, value) -> header(name, value) } }
         .body(body.toResponseBody())
         .build()
 

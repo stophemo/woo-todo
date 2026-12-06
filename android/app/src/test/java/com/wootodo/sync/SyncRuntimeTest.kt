@@ -158,6 +158,9 @@ class SyncRuntimeTest {
         assertFalse(
             SyncFailurePolicy.describe(serverError(401)).retryable,
         )
+        val rateLimited = SyncFailurePolicy.describe(WebDavException.RateLimited(1_200))
+        assertFalse(rateLimited.retryable)
+        assertTrue(rateLimited.message.contains("20 分钟"))
         assertFalse(
             SyncFailurePolicy.describe(SyncCoordinatorException.InvalidPushSummary).retryable,
         )

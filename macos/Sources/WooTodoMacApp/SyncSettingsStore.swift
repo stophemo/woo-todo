@@ -209,6 +209,8 @@ final class SyncSettingsStore: ObservableObject {
 
     private static let lastSuccessfulDefaultsKey = "webdav.last-successful-at"
     private static let legacyNoticeDefaultsKey = "webdav.legacy-notice-shown"
+    private static let rateLimitCooldownDefaultsKey = "webdav.rate-limit-until"
+    private static let defaultRateLimitCooldown: TimeInterval = 30 * 60
     private static let fallbackInterval: TimeInterval = 15 * 60
 
     init(
@@ -775,6 +777,13 @@ final class SyncSettingsStore: ObservableObject {
     // MARK: - 同步
 
     func requestSync(_ trigger: SyncTrigger = .manual) {
+        if let remaining = rateLimitCooldownRemaining {
+            if trigger == .manual {
+                let minutes = max(1, Int(ceil(remaining / 60)))
+                actionErrorMessage = "WebDAV 请求已达账号限流，约 \(minutes) 分钟后自动恢复。请勿连续重试。"
+            }
+            return
+        }
         if pendingStartupBinding != nil {
             // 启动时身份已加载但尚未取远端水位；重试时继续完成绑定。
             beginStartupBinding()
@@ -850,6 +859,7 @@ final class SyncSettingsStore: ObservableObject {
             do {
                 let summary = try await runner.synchronize(trigger: activeTrigger.rawValue)
                 lastRunSummary = summary
+                clearRateLimitCooldown()
                 let successfulAt = Date()
                 defaults.set(
                     successfulAt.timeIntervalSince1970,
@@ -872,6 +882,7 @@ final class SyncSettingsStore: ObservableObject {
                 publishRuntimeState()
                 break
             } catch {
+                applyRateLimitCooldown(for: error)
                 trigger = runtimeMachine.fail(message: friendlyMessage(for: error))
                 publishRuntimeState()
                 logger.notice(
@@ -1724,6 +1735,33 @@ final class SyncSettingsStore: ObservableObject {
         return friendlyMessage(for: error)
     }
 
+    private var rateLimitCooldownRemaining: TimeInterval? {
+        guard let until = defaults.object(
+            forKey: Self.rateLimitCooldownDefaultsKey
+        ) as? Double else {
+            return nil
+        }
+        let remaining = until - now().timeIntervalSince1970
+        return remaining > 0 ? remaining : nil
+    }
+
+    private func applyRateLimitCooldown(for error: Error) {
+        guard let webDavError = error as? WebDavError,
+              case .rateLimited(let retryAfter) = webDavError else { return }
+        let seconds = TimeInterval(max(
+            60,
+            min(retryAfter ?? Int(Self.defaultRateLimitCooldown), 3_600)
+        ))
+        defaults.set(
+            now().addingTimeInterval(seconds).timeIntervalSince1970,
+            forKey: Self.rateLimitCooldownDefaultsKey
+        )
+    }
+
+    private func clearRateLimitCooldown() {
+        defaults.removeObject(forKey: Self.rateLimitCooldownDefaultsKey)
+    }
+
     private func friendlyMessage(for error: Error) -> String {
         if let pairingError = error as? WebDavPairingError {
             return pairingError.localizedDescription
@@ -1742,6 +1780,10 @@ final class SyncSettingsStore: ObservableObject {
                 return "WebDAV 地址或目录不存在。请填写供应商提供的 WebDAV 根目录。"
             case .http(405):
                 return "该地址没有启用 WebDAV。请确认填写的是 WebDAV 根目录，而不是网页首页。"
+            case .rateLimited(let retryAfter):
+                let seconds = retryAfter ?? Int(Self.defaultRateLimitCooldown)
+                let minutes = max(1, Int(ceil(Double(seconds) / 60)))
+                return "WebDAV 请求已达账号限流，约 \(minutes) 分钟后自动恢复。请勿连续重试。"
             case .http(429):
                 return "WebDAV 请求过于频繁，请稍后再试。"
             case .http(let status) where status >= 500:

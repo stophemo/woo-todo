@@ -165,6 +165,90 @@ struct WebDavSyncTests {
         }
     }
 
+    @Test("坚果云 503 限流不重试并返回账号级限流错误")
+    func rateLimited503IsNotRetried() async throws {
+        let counter = WebDavRequestCounter()
+        WebDavMockURLProtocol.handler = { request in
+            _ = counter.next()
+            let body = """
+            <d:error xmlns:d="DAV:" xmlns:s="http://ns.jianguoyun.com">
+              <s:exception>BlockedTemporarily</s:exception>
+              <s:message>Too many requests are received recently</s:message>
+            </d:error>
+            """
+            return (
+                try makeResponse(
+                    request,
+                    status: 503,
+                    headers: ["Retry-After": "1200"]
+                ),
+                Data(body.utf8)
+            )
+        }
+        defer { WebDavMockURLProtocol.handler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WebDavMockURLProtocol.self]
+        let client = try WebDavClient(
+            account: account(),
+            identity: identity(),
+            session: URLSession(configuration: configuration),
+            retryDelaysNanoseconds: [0, 0, 0],
+            retrySleep: { _ in }
+        )
+
+        await #expect(throws: WebDavError.rateLimited(retryAfter: 1_200)) {
+            try await client.get(path: ["v1", "personal-vault", "ops"])
+        }
+        #expect(counter.value == 1)
+    }
+
+    @Test("分片未变化时只读取根目录，变化时只重读该分片")
+    func shardListingCacheAvoidsFullScan() async throws {
+        let server = FakeWebDavServer()
+        let firstPath = WebDavOperation.path(
+            vaultId: "personal-vault",
+            opId: "aa00000001"
+        )
+        let secondPath = WebDavOperation.path(
+            vaultId: "personal-vault",
+            opId: "bb00000001"
+        )
+        try server.putObject(path: firstPath, data: Data("{}".utf8))
+        try server.putObject(path: secondPath, data: Data("{}".utf8))
+
+        let counter = WebDavPathCounter()
+        WebDavMockURLProtocol.handler = { request in
+            if request.httpMethod == "PROPFIND" {
+                counter.record(request.url?.path ?? "")
+            }
+            return try server.handle(request)
+        }
+        defer { WebDavMockURLProtocol.handler = nil }
+
+        let cache = WebDavShardListingCache()
+        let client = try makeClient(server: server, cache: cache)
+        let first = try await client.listOperationPaths()
+        #expect(first.count == 2)
+        #expect(counter.value == 3)
+
+        counter.reset()
+        let second = try await client.listOperationPaths()
+        #expect(second == first)
+        // 根目录 + 两个 shard 都未变化：只需根目录一次 PROPFIND。
+        #expect(counter.value == 1)
+
+        counter.reset()
+        try server.putObject(
+            path: WebDavOperation.path(vaultId: "personal-vault", opId: "aa00000002"),
+            data: Data("{}".utf8)
+        )
+        let third = try await client.listOperationPaths()
+        #expect(third.count == 3)
+        // 只有 aa 分片的 mtime/etag 变化：根目录 + aa 两次请求。
+        #expect(counter.value == 2)
+    }
+
     @Test("WebDAV 批次数不在五百条后截断")
     func pageCountCoversAllOperations() {
         #expect(WebDavSyncRunner.webDavPageCount(0) == 1)
@@ -436,7 +520,10 @@ struct WebDavSyncTests {
         #expect(await local.skippedIDs == [brokenOpID])
     }
 
-    private func makeClient(server: FakeWebDavServer) throws -> WebDavClient {
+    private func makeClient(
+        server: FakeWebDavServer,
+        cache: WebDavShardListingCache = WebDavShardListingCache()
+    ) throws -> WebDavClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [WebDavMockURLProtocol.self]
         return try WebDavClient(
@@ -444,7 +531,8 @@ struct WebDavSyncTests {
             identity: identity(),
             session: URLSession(configuration: configuration),
             retryDelaysNanoseconds: [],
-            retrySleep: { _ in }
+            retrySleep: { _ in },
+            shardCache: cache
         )
     }
 
@@ -460,13 +548,17 @@ struct WebDavSyncTests {
     }
 }
 
-private func makeResponse(_ request: URLRequest, status: Int) throws -> HTTPURLResponse {
+private func makeResponse(
+    _ request: URLRequest,
+    status: Int,
+    headers: [String: String]? = nil
+) throws -> HTTPURLResponse {
     guard let url = request.url else { throw URLError(.badURL) }
     guard let response = HTTPURLResponse(
         url: url,
         statusCode: status,
         httpVersion: "HTTP/1.1",
-        headerFields: nil
+        headerFields: headers
     ) else {
         throw URLError(.badServerResponse)
     }
@@ -549,13 +641,46 @@ private func requestBody(_ request: URLRequest) -> Data {
     return data
 }
 
+private final class WebDavPathCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var paths: [String] = []
+
+    var value: Int {
+        lock.withLock { paths.count }
+    }
+
+    func record(_ path: String) {
+        lock.withLock { paths.append(path) }
+    }
+
+    func reset() {
+        lock.withLock { paths.removeAll() }
+    }
+}
+
 private final class FakeWebDavServer: @unchecked Sendable {
     private let lock = NSLock()
     private var objects: [String: Data] = [:]
+    private var revisions: [String: Int] = [:]
+    private var nextRevision = 0
 
     func putObject(path: [String], data: Data) throws {
         lock.withLock {
-            objects[path.joined(separator: "/")] = data
+            let key = path.joined(separator: "/")
+            objects[key] = data
+            touch(key)
+        }
+    }
+
+    /// 模拟 WebDAV 目录 mtime：任一子对象变化都会更新父目录的修订号。
+    private func touch(_ key: String) {
+        nextRevision += 1
+        let revision = nextRevision
+        var current = key
+        while !current.isEmpty {
+            revisions[current] = revision
+            guard let slash = current.lastIndex(of: "/") else { break }
+            current = String(current[..<slash])
         }
     }
 
@@ -582,11 +707,16 @@ private final class FakeWebDavServer: @unchecked Sendable {
                         : (try! makeResponse(request, status: 412), Data())
                 }
                 objects[key] = body
+                touch(key)
                 return (try! makeResponse(request, status: 201), Data())
             }
         }
         if method == "DELETE" {
-            lock.withLock { objects[key] = nil }
+            lock.withLock {
+                if objects.removeValue(forKey: key) != nil {
+                    touch(key)
+                }
+            }
             return (try makeResponse(request, status: 204), Data())
         }
         if method == "GET" {
@@ -602,7 +732,7 @@ private final class FakeWebDavServer: @unchecked Sendable {
             }
             let rootComponents = components
             let prefix = rootComponents.joined(separator: "/")
-            let children = lock.withLock { () -> Set<String> in
+            let children = lock.withLock { () -> [(String, Int)] in
                 var result = Set<String>()
                 let prefixWithSlash = prefix + "/"
                 for objectKey in objects.keys where objectKey.hasPrefix(prefixWithSlash) {
@@ -611,12 +741,18 @@ private final class FakeWebDavServer: @unchecked Sendable {
                         result.insert(String(first))
                     }
                 }
-                return result
+                return result.sorted().map { child in
+                    let childKey = prefix.isEmpty ? child : prefix + "/" + child
+                    return (child, revisions[childKey] ?? 0)
+                }
             }
             var body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">"
-            for child in children.sorted() {
+            for (child, revision) in children {
                 let childPath = "/remote.php/dav/files/person/woo-todo/" + prefix + "/" + child
-                body += "<D:response><D:href>\(childPath)</D:href></D:response>"
+                let marker = "rev-\(revision)"
+                body += "<D:response><D:href>\(childPath)</D:href>"
+                body += "<D:getlastmodified>\(marker)</D:getlastmodified>"
+                body += "<D:getetag>\"\(marker)\"</D:getetag></D:response>"
             }
             body += "</D:multistatus>"
             return (try makeResponse(request, status: 207), Data(body.utf8))

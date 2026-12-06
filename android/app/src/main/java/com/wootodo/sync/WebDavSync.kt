@@ -22,6 +22,12 @@ sealed class WebDavException(message: String) : Exception(message) {
     class InvalidCredentials : WebDavException("WebDAV 账号或应用密码无效")
     class Transport(message: String) : WebDavException(message)
     class Http(val statusCode: Int) : WebDavException("WebDAV 服务返回 HTTP $statusCode")
+    /** 供应商用 503 响应体表达的账号级限流；不要继续快速重试。 */
+    class RateLimited(val retryAfterSeconds: Long?) : WebDavException(
+        "WebDAV 请求已达账号限流，请等待约 ${
+            maxOf(1L, ((retryAfterSeconds ?: 1_800L) + 59L) / 60L)
+        } 分钟"
+    )
     class ObjectConflict(path: String) : WebDavException("WebDAV 对象发生冲突：$path")
     class MalformedObject(message: String) : WebDavException("WebDAV 同步对象无效：$message")
 }
@@ -511,13 +517,20 @@ interface WebDavLocalApplying {
     fun markWebDavOperationsSkipped(operationIds: List<String>) = Unit
 }
 
-/** WebDAV 拉取并发度；供应商会限流，保持在个位数。 */
+/** GET 拉取并发度；供应商会限流，保持在个位数。 */
 internal const val WEBDAV_FETCH_PARALLELISM = 4
 
+/** 分片列举串行执行，避免供应商把突发 PROPFIND 当成限流。 */
+internal const val WEBDAV_LISTING_PARALLELISM = 1
+
 /** 顺序无关的并发映射；保持输入顺序并原样抛出第一个失败。 */
-internal fun <T, R> parallelMap(items: List<T>, block: (T) -> R): List<R> {
+internal fun <T, R> parallelMap(
+    items: List<T>,
+    parallelism: Int = WEBDAV_FETCH_PARALLELISM,
+    block: (T) -> R,
+): List<R> {
     if (items.size <= 1) return items.map(block)
-    val pool = Executors.newFixedThreadPool(minOf(WEBDAV_FETCH_PARALLELISM, items.size))
+    val pool = Executors.newFixedThreadPool(minOf(parallelism.coerceAtLeast(1), items.size))
     return try {
         pool.invokeAll(items.map { item -> Callable { block(item) } }).map { future ->
             try {
@@ -588,6 +601,64 @@ internal object WebDavStorageLayout {
     }
 }
 
+/**
+ * 按 shard 的 mtime/etag 缓存文件列表。
+ * Android 每轮同步会创建新的 WebDavClient，因此正式入口共享进程级实例；测试可传独立实例。
+ */
+class WebDavShardCache {
+    internal data class Entry(
+        val fingerprint: String,
+        val paths: List<List<String>>,
+    )
+
+    private data class VaultState(
+        val entries: MutableMap<String, Entry> = mutableMapOf(),
+        var lastFullScanAt: Long? = null,
+    )
+
+    companion object {
+        val shared = WebDavShardCache()
+        const val FULL_SCAN_INTERVAL_MILLIS = 60L * 60L * 1_000L
+    }
+
+    private val vaults = mutableMapOf<String, VaultState>()
+
+    @Synchronized
+    fun shouldFullScan(
+        vaultKey: String,
+        nowMillis: Long,
+        intervalMillis: Long = FULL_SCAN_INTERVAL_MILLIS,
+    ): Boolean {
+        val last = vaults[vaultKey]?.lastFullScanAt ?: return true
+        return nowMillis - last >= intervalMillis
+    }
+
+    @Synchronized
+    fun cachedPaths(
+        vaultKey: String,
+        shard: String,
+        fingerprint: String,
+    ): List<List<String>>? {
+        val entry = vaults[vaultKey]?.entries?.get(shard) ?: return null
+        return entry.paths.takeIf { entry.fingerprint == fingerprint }
+    }
+
+    /** 只在一轮完整列举成功后调用；保留仍可见的 shard 缓存。 */
+    @Synchronized
+    internal fun finishScan(
+        vaultKey: String,
+        listed: Map<String, Entry>,
+        visible: Set<String>,
+        fullScan: Boolean,
+        nowMillis: Long,
+    ) {
+        val state = vaults.getOrPut(vaultKey) { VaultState() }
+        state.entries.keys.retainAll(visible)
+        state.entries.putAll(listed)
+        if (fullScan) state.lastFullScanAt = nowMillis
+    }
+}
+
 class WebDavClient(
     val account: WebDavAccount,
     httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -598,6 +669,9 @@ class WebDavClient(
     private val retryDelaysMillis: List<Long> = WebDavRetryPolicy.delaysMillis,
     private val retrySleep: (Long) -> Unit = Thread::sleep,
     private val metrics: SyncRequestMetrics? = null,
+    private val shardCache: WebDavShardCache = WebDavShardCache.shared,
+    private val clockMillis: () -> Long = System::currentTimeMillis,
+    private val fullScanIntervalMillis: Long = WebDavShardCache.FULL_SCAN_INTERVAL_MILLIS,
 ) : WebDavOperationTransport, WebDavDeviceHeartbeatTransport {
     init {
         account.validate()
@@ -673,19 +747,74 @@ class WebDavClient(
 
     override fun listOperationPaths(vaultId: String): List<List<String>> {
         val root = listOf("v1", vaultId, "ops")
-        val shards = propfind(root)
+        val entries = propfindEntries(root)
+        val shards = entries
             .filter {
-                it.size == root.size + 1 &&
-                    WebDavOperation.isValidShard(it.last())
+                it.path.size == root.size + 1 &&
+                    WebDavOperation.isValidShard(it.path.last())
             }
-            .map(List<String>::last)
-            .distinct()
-            .sorted()
-        return parallelMap(shards) { shard ->
-            propfind(root + shard).filter {
+            .associateBy { it.path.last() }
+            .toSortedMap()
+        val cacheKey = shardCacheKey(vaultId)
+        val fullScan = shardCache.shouldFullScan(
+            vaultKey = cacheKey,
+            nowMillis = clockMillis(),
+            intervalMillis = fullScanIntervalMillis,
+        )
+        val cached = mutableMapOf<String, List<List<String>>>()
+        val toFetch = mutableListOf<String>()
+        for ((shard, entry) in shards) {
+            val fingerprint = entry.fingerprint
+            val paths = if (!fullScan && fingerprint != null) {
+                shardCache.cachedPaths(cacheKey, shard, fingerprint)
+            } else {
+                null
+            }
+            if (paths != null) cached[shard] = paths else toFetch += shard
+        }
+        val fetched = parallelMap(toFetch, WEBDAV_LISTING_PARALLELISM) { shard ->
+            shard to propfind(root + shard).filter {
                 it.size == root.size + 2 && it.last().endsWith(".json")
             }
-        }.flatten().sortedBy { it.joinToString("/") }
+        }.toMap()
+        val updates = mutableMapOf<String, WebDavShardCache.Entry>()
+        val result = mutableListOf<List<String>>()
+        for ((shard, entry) in shards) {
+            val paths = cached[shard] ?: fetched[shard] ?: continue
+            result += paths
+            val fingerprint = entry.fingerprint
+            if (fingerprint != null && cached[shard] == null) {
+                updates[shard] = WebDavShardCache.Entry(fingerprint, paths)
+            }
+        }
+        shardCache.finishScan(
+            vaultKey = cacheKey,
+            listed = updates,
+            visible = shards.keys,
+            fullScan = fullScan,
+            nowMillis = clockMillis(),
+        )
+        return result.sortedBy { it.joinToString("/") }
+    }
+
+    private fun shardCacheKey(vaultId: String): String =
+        "${account.endpoint.trimEnd('/')}|$vaultId"
+
+    private fun propfindEntries(path: List<String>): List<WebDavPropfindEntry> {
+        val body = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>" +
+            "<propfind xmlns=\"DAV:\"><prop><resourcetype/>" +
+            "<getlastmodified/><getetag/></prop></propfind>"
+        val response = request(
+            "PROPFIND",
+            path,
+            body.toByteArray(StandardCharsets.UTF_8),
+            mapOf("Depth" to "1", "Content-Type" to "application/xml"),
+            setOf(207),
+        )
+        return WebDavPropfindParser.parseEntries(
+            String(response.body, StandardCharsets.UTF_8),
+            baseUrl.pathSegments.filter(String::isNotEmpty),
+        )
     }
 
     override fun get(path: List<String>): ByteArray = request(
@@ -846,7 +975,11 @@ class WebDavClient(
             val result = try {
                 httpClient.newCall(request).execute().use { response ->
                     val responseBody = response.body?.bytes() ?: ByteArray(0)
-                    ResponseData(response.code, responseBody)
+                    ResponseData(
+                        code = response.code,
+                        body = responseBody,
+                        retryAfter = response.header("Retry-After"),
+                    )
                 }
             } catch (error: IOException) {
                 metrics?.record(method, null, requestBytes, 0L, isRetry)
@@ -869,6 +1002,12 @@ class WebDavClient(
                 isRetry = isRetry,
             )
             if (result.code in accepted) return result
+            // 坚果云用 503 + BlockedTemporarily 表达账号级限流；重试只会延长封锁。
+            if (result.code == 503 && WebDavRateLimit.isResponse(result.body)) {
+                throw WebDavException.RateLimited(
+                    WebDavRateLimit.retryAfterSeconds(result.retryAfter)
+                )
+            }
             if (!WebDavRetryPolicy.isRetryableHttpStatus(result.code) ||
                 retryIndex >= retryDelaysMillis.size
             ) {
@@ -888,7 +1027,11 @@ class WebDavClient(
         return retryIndex + 1
     }
 
-    private data class ResponseData(val code: Int, val body: ByteArray)
+    private data class ResponseData(
+        val code: Int,
+        val body: ByteArray,
+        val retryAfter: String? = null,
+    )
 
     private companion object {
         const val PAIRING_DIRECTORY = "pairing"
@@ -1147,26 +1290,92 @@ internal object WebDavOperationIndex {
     }
 }
 
+internal object WebDavRateLimit {
+    fun isResponse(body: ByteArray): Boolean {
+        val text = String(body, 0, minOf(body.size, 8_192), StandardCharsets.UTF_8)
+        return text.contains("BlockedTemporarily", ignoreCase = true) ||
+            text.contains("Too many requests", ignoreCase = true)
+    }
+
+    fun retryAfterSeconds(raw: String?): Long? {
+        val seconds = raw?.trim()?.toLongOrNull() ?: return null
+        return seconds.takeIf { it > 0 }?.coerceAtMost(3_600L)
+    }
+}
+
+internal data class WebDavPropfindEntry(
+    val path: List<String>,
+    val lastModified: String?,
+    val etag: String?,
+) {
+    /** 服务端未返回 mtime/etag 时不缓存，继续按旧方式全量列举。 */
+    val fingerprint: String?
+        get() = if (lastModified == null && etag == null) {
+            null
+        } else {
+            "${lastModified.orEmpty()}\u001F${etag.orEmpty()}"
+        }
+}
+
 internal object WebDavPropfindParser {
-    fun parse(source: String, basePathSegments: List<String>): List<List<String>> {
+    fun parse(source: String, basePathSegments: List<String>): List<List<String>> =
+        parseEntries(source, basePathSegments).map(WebDavPropfindEntry::path)
+
+    fun parseEntries(
+        source: String,
+        basePathSegments: List<String>,
+    ): List<WebDavPropfindEntry> {
         val parser = Xml.newPullParser().apply {
             // WebDAV 服务常见响应使用 d:href；同时开启命名空间处理并保留本地名兜底。
             setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
             setInput(StringReader(source))
         }
-        val paths = mutableListOf<List<String>>()
+        val entries = mutableListOf<WebDavPropfindEntry>()
+        var inResponse = false
+        var href: String? = null
+        var lastModified: String? = null
+        var etag: String? = null
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG && isHrefElement(parser.name)) {
-                parseHref(parser.nextText(), basePathSegments)?.let(paths::add)
+            when (event) {
+                XmlPullParser.START_TAG -> when (localName(parser.name)) {
+                    "response" -> {
+                        inResponse = true
+                        href = null
+                        lastModified = null
+                        etag = null
+                    }
+
+                    "href" -> if (inResponse) href = parser.nextText()
+                    "getlastmodified" -> if (inResponse) {
+                        lastModified = parser.nextText()
+                    }
+
+                    "getetag" -> if (inResponse) etag = parser.nextText()
+                }
+
+                XmlPullParser.END_TAG -> if (
+                    inResponse && localName(parser.name) == "response"
+                ) {
+                    href?.let { raw ->
+                        parseHref(raw, basePathSegments)?.let { path ->
+                            entries += WebDavPropfindEntry(
+                                path = path,
+                                lastModified = lastModified?.trim()?.takeIf(String::isNotEmpty),
+                                etag = etag?.trim()?.takeIf(String::isNotEmpty),
+                            )
+                        }
+                    }
+                    inResponse = false
+                }
             }
             event = parser.next()
         }
-        return paths
+        return entries
     }
 
-    private fun isHrefElement(name: String?): Boolean =
-        name?.substringAfterLast(':')?.equals("href", ignoreCase = true) == true
+    private fun localName(name: String?): String? =
+        name?.substringAfterLast(':')?.lowercase()
 
     private fun parseHref(raw: String, basePathSegments: List<String>): List<String>? {
         val value = raw.trim()

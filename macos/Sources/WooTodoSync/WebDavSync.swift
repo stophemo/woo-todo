@@ -162,6 +162,69 @@ private actor EnsuredCollectionCache {
     func removeAll() { values.removeAll() }
 }
 
+/// 按 shard 的 mtime/etag 缓存文件列表；无变化时只读一次根目录。
+internal actor WebDavShardListingCache {
+    static let shared = WebDavShardListingCache()
+
+    struct Entry: Sendable {
+        let fingerprint: String
+        let paths: [[String]]
+    }
+
+    private struct VaultState {
+        var entries: [String: Entry] = [:]
+        var lastFullScanAt: Date?
+    }
+
+    private var vaults: [String: VaultState] = [:]
+
+    func shouldFullScan(
+        vaultKey: String,
+        now: Date,
+        interval: TimeInterval
+    ) -> Bool {
+        guard let last = vaults[vaultKey]?.lastFullScanAt else { return true }
+        return now.timeIntervalSince(last) >= interval
+    }
+
+    func cachedPaths(vaultKey: String, shard: String, fingerprint: String) -> [[String]]? {
+        guard let entry = vaults[vaultKey]?.entries[shard],
+              entry.fingerprint == fingerprint else { return nil }
+        return entry.paths
+    }
+
+    /// 只在完整扫描成功后调用；保留可见 shard 的缓存并更新本轮列出的分片。
+    func finishScan(
+        vaultKey: String,
+        listed: [String: Entry],
+        visible: Set<String>,
+        fullScan: Bool,
+        now: Date
+    ) {
+        var state = vaults[vaultKey] ?? VaultState()
+        state.entries = state.entries.filter { visible.contains($0.key) }
+        for (shard, entry) in listed {
+            state.entries[shard] = entry
+        }
+        if fullScan {
+            state.lastFullScanAt = now
+        }
+        vaults[vaultKey] = state
+    }
+}
+
+internal struct WebDavPropfindEntry: Equatable, Sendable {
+    let path: [String]
+    let lastModified: String?
+    let etag: String?
+
+    /// 服务端未返回 mtime/etag 时不缓存，继续按旧方式全量列举。
+    var fingerprint: String? {
+        guard lastModified != nil || etag != nil else { return nil }
+        return "\(lastModified ?? "")\u{1F}\(etag ?? "")"
+    }
+}
+
 public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable {
     internal typealias RetrySleep = @Sendable (UInt64) async throws -> Void
 
@@ -174,13 +237,17 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
     internal var requestMetrics: SyncRequestMetrics?
     private let retrySleep: RetrySleep
     private let ensuredCollections = EnsuredCollectionCache()
+    private let shardCache: WebDavShardListingCache
+    private let now: @Sendable () -> Date
+    private let fullScanInterval: TimeInterval
 
     private static let deviceLogger = Logger(
         subsystem: "io.github.stophemo.woo-todo",
         category: "跨设备"
     )
-    /// 第三方 WebDAV 服务常有并发限制：探测与拉取都用小窗口并发，既缩短首次同步又避免被限流。
+    /// GET 仍保持小窗口并发；分片列举改为串行，避免供应商把突发 PROPFIND 当成限流。
     internal static let fetchParallelism = 4
+    internal static let defaultFullScanInterval: TimeInterval = 60 * 60
 
     private static let defaultRetryDelaysNanoseconds: [UInt64] = [
         1_000_000_000,
@@ -198,6 +265,24 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
         .timedOut,
     ]
 
+    private static func isRateLimitResponse(_ data: Data) -> Bool {
+        guard let text = String(data: data.prefix(8_192), encoding: .utf8) else {
+            return false
+        }
+        return text.range(of: "BlockedTemporarily", options: .caseInsensitive) != nil
+            || text.range(of: "Too many requests", options: .caseInsensitive) != nil
+    }
+
+    private static func retryAfterSeconds(_ response: HTTPURLResponse) -> Int? {
+        guard let raw = response.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            let seconds = Int(raw),
+            seconds > 0 else {
+            return nil
+        }
+        return min(seconds, 3_600)
+    }
+
     public init(
         account: WebDavAccount,
         identity: WebDavIdentity? = nil,
@@ -211,6 +296,9 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
         self.baseURL = account.endpoint
         self.retryDelaysNanoseconds = Self.defaultRetryDelaysNanoseconds
         self.retrySleep = { try await Task.sleep(nanoseconds: $0) }
+        self.shardCache = .shared
+        self.now = Date.init
+        self.fullScanInterval = Self.defaultFullScanInterval
     }
 
     public convenience init(credentials: WebDavCredentials, session: URLSession = .shared) throws {
@@ -243,7 +331,10 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
         identity: WebDavIdentity? = nil,
         session: URLSession,
         retryDelaysNanoseconds: [UInt64],
-        retrySleep: @escaping RetrySleep
+        retrySleep: @escaping RetrySleep,
+        shardCache: WebDavShardListingCache? = nil,
+        now: @escaping @Sendable () -> Date = Date.init,
+        fullScanInterval: TimeInterval = WebDavClient.defaultFullScanInterval
     ) throws {
         try account.validate()
         try identity?.validate()
@@ -253,6 +344,10 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
         self.baseURL = account.endpoint
         self.retryDelaysNanoseconds = retryDelaysNanoseconds
         self.retrySleep = retrySleep
+        // 测试默认使用独立缓存，避免不同用例共享分片列表；正式入口走 public init 的 shared。
+        self.shardCache = shardCache ?? WebDavShardListingCache()
+        self.now = now
+        self.fullScanInterval = fullScanInterval
     }
 
     private var vaultId: String {
@@ -329,40 +424,97 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
     public func listOperationPaths() async throws -> [[String]] {
         let vaultId = try vaultId
         let root = ["v1", vaultId, "ops"]
-        let shards = try await propfind(path: root, depth: 1).compactMap { path -> String? in
-            guard path.count == root.count + 1,
-                  path.dropFirst(root.count).first.map(WebDavOperation.isValidShard) == true
-            else { return nil }
-            return path.last
+        let entries = try await propfindEntries(path: root)
+        var shards: [String: WebDavPropfindEntry] = [:]
+        for entry in entries {
+            guard entry.path.count == root.count + 1,
+                  let shard = entry.path.last,
+                  WebDavOperation.isValidShard(shard) else { continue }
+            shards[shard] = entry
         }
-        let sortedShards = Set(shards).sorted()
+        let sortedShards = shards.keys.sorted()
+        let cacheKey = shardCacheKey(vaultId: vaultId)
+        let fullScan = await shardCache.shouldFullScan(
+            vaultKey: cacheKey,
+            now: now(),
+            interval: fullScanInterval
+        )
+
+        var cached: [String: [[String]]] = [:]
+        var toFetch: [String] = []
+        for shard in sortedShards {
+            if !fullScan,
+               let fingerprint = shards[shard]?.fingerprint,
+               let paths = await shardCache.cachedPaths(
+                   vaultKey: cacheKey,
+                   shard: shard,
+                   fingerprint: fingerprint
+               ) {
+                cached[shard] = paths
+            } else {
+                toFetch.append(shard)
+            }
+        }
+
+        let listed = try await listShards(toFetch, root: root)
         var result: [[String]] = []
-        var index = 0
-        while index < sortedShards.count {
-            let end = min(index + Self.fetchParallelism, sortedShards.count)
-            let chunk = Array(sortedShards[index..<end])
-            let listings = try await withThrowingTaskGroup(
-                of: (Int, [[String]]).self
-            ) { group in
-                for (offset, shard) in chunk.enumerated() {
-                    group.addTask {
-                        (offset, try await self.propfind(path: root + [shard], depth: 1))
-                    }
+        var cacheUpdates: [String: WebDavShardListingCache.Entry] = [:]
+        for shard in sortedShards {
+            if let paths = cached[shard] {
+                result.append(contentsOf: paths)
+            } else if let paths = listed[shard] {
+                result.append(contentsOf: paths)
+                if let fingerprint = shards[shard]?.fingerprint {
+                    cacheUpdates[shard] = WebDavShardListingCache.Entry(
+                        fingerprint: fingerprint,
+                        paths: paths
+                    )
                 }
-                var items = [[[String]]](repeating: [], count: chunk.count)
-                for try await (offset, paths) in group {
-                    items[offset] = paths
-                }
-                return items
             }
-            for paths in listings {
-                result.append(contentsOf: paths.filter { path in
-                    path.count == root.count + 2 && path.last?.hasSuffix(".json") == true
-                })
-            }
-            index = end
         }
+        await shardCache.finishScan(
+            vaultKey: cacheKey,
+            listed: cacheUpdates,
+            visible: Set(sortedShards),
+            fullScan: fullScan,
+            now: now()
+        )
         return result.sorted { $0.joined() < $1.joined() }
+    }
+
+    /// 分片列举串行执行：供应商可能把短时间内的多个 PROPFIND 判定为限流。
+    private func listShards(
+        _ shards: [String],
+        root: [String]
+    ) async throws -> [String: [[String]]] {
+        guard !shards.isEmpty else { return [:] }
+        var result: [String: [[String]]] = [:]
+        for shard in shards {
+            let paths = try await propfind(path: root + [shard], depth: 1)
+                .filter { path in
+                    path.count == root.count + 2 && path.last?.hasSuffix(".json") == true
+                }
+            result[shard] = paths
+        }
+        return result
+    }
+
+    private func shardCacheKey(vaultId: String) -> String {
+        "\(baseURL.absoluteString)|\(vaultId)"
+    }
+
+    private func propfindEntries(path: [String]) async throws -> [WebDavPropfindEntry] {
+        let response = try await request(
+            method: "PROPFIND",
+            path: path,
+            body: Data("""
+            <?xml version="1.0" encoding="utf-8" ?>
+            <propfind xmlns="DAV:"><prop><resourcetype/><getlastmodified/><getetag/></prop></propfind>
+            """.utf8),
+            headers: ["Depth": "1", "Content-Type": "application/xml"],
+            accepted: [207]
+        )
+        return try WebDavPropfindParser.parse(response.data, baseURL: baseURL)
     }
 
     public func get(path: [String]) async throws -> Data {
@@ -701,6 +853,12 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
                 if accepted.contains(http.statusCode) {
                     return (data, http.statusCode)
                 }
+                // 坚果云用 503 + BlockedTemporarily 表达账号级限流；重试只会延长封锁。
+                if http.statusCode == 503, Self.isRateLimitResponse(data) {
+                    throw WebDavError.rateLimited(
+                        retryAfter: Self.retryAfterSeconds(http)
+                    )
+                }
                 guard Self.retryableHTTPStatuses.contains(http.statusCode),
                       retryIndex < retryDelaysNanoseconds.count else {
                     throw WebDavError.http(http.statusCode)
@@ -890,6 +1048,180 @@ private struct AnyCodingKey: CodingKey {
     init(_ value: String) { stringValue = value }
     init?(stringValue: String) { self.stringValue = stringValue }
     init?(intValue: Int) { stringValue = String(intValue) }
+}
+
+/// 解析 PROPFIND 的 href 与 mtime/etag；用于根目录分片缓存。
+internal final class WebDavPropfindParser: NSObject, XMLParserDelegate {
+    private let baseParts: [String]
+    private var entries: [WebDavPropfindEntry] = []
+    private var failure: Error?
+    private var inResponse = false
+    private var capture: String?
+    private var buffer = ""
+    private var href: String?
+    private var lastModified: String?
+    private var etag: String?
+
+    static func parse(_ data: Data, baseURL: URL) throws -> [WebDavPropfindEntry] {
+        let baseParts = try pathSegments(of: baseURL)
+        let delegate = WebDavPropfindParser(baseParts: baseParts)
+        let xml = XMLParser(data: data)
+        xml.delegate = delegate
+        let parsed = xml.parse()
+        if let failure = delegate.failure {
+            throw failure
+        }
+        guard parsed else {
+            throw WebDavError.malformedObject("PROPFIND XML 无法解析")
+        }
+        return delegate.entries
+    }
+
+    private init(baseParts: [String]) {
+        self.baseParts = baseParts
+    }
+
+    private static func pathSegments(of url: URL) throws -> [String] {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw WebDavError.invalidEndpoint
+        }
+        return try pathSegments(of: components.percentEncodedPath)
+    }
+
+    private static func hasValidPercentEncoding(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        var index = 0
+        while index < bytes.count {
+            guard bytes[index] == 0x25 else {
+                index += 1
+                continue
+            }
+            guard index + 2 < bytes.count,
+                  bytes[index + 1].isASCIIHexDigit,
+                  bytes[index + 2].isASCIIHexDigit else {
+                return false
+            }
+            index += 3
+        }
+        return true
+    }
+
+    private static func pathSegments(of encodedPath: String) throws -> [String] {
+        try encodedPath.split(separator: "/").map { segment in
+            guard let decoded = String(segment).removingPercentEncoding,
+                  decoded != ".", decoded != "..",
+                  !decoded.contains("/"), !decoded.contains("\\") else {
+                throw WebDavError.malformedObject("PROPFIND href 无效")
+            }
+            return decoded
+        }
+    }
+
+    private func resolve(_ raw: String) throws -> [String]? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty,
+              Self.hasValidPercentEncoding(value),
+              let components = URLComponents(string: value),
+              !components.percentEncodedPath.isEmpty else {
+            throw WebDavError.malformedObject("PROPFIND href 无效")
+        }
+        let parts = try Self.pathSegments(of: components.percentEncodedPath)
+        let isRelativePath = components.scheme == nil
+            && components.host == nil
+            && !components.percentEncodedPath.hasPrefix("/")
+        if isRelativePath {
+            return parts.first == "v1" ? parts : nil
+        }
+        guard parts.starts(with: baseParts) else { return nil }
+        let relative = Array(parts.dropFirst(baseParts.count))
+        return relative.first == "v1" ? relative : nil
+    }
+
+    private static func localName(_ elementName: String, qualifiedName: String?) -> String {
+        (qualifiedName ?? elementName).split(separator: ":").last
+            .map { $0.lowercased() } ?? ""
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        let name = Self.localName(elementName, qualifiedName: qName)
+        if name == "response" {
+            inResponse = true
+            href = nil
+            lastModified = nil
+            etag = nil
+            capture = nil
+            buffer = ""
+            return
+        }
+        guard inResponse, ["href", "getlastmodified", "getetag"].contains(name) else {
+            return
+        }
+        capture = name
+        buffer = ""
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        guard capture != nil else { return }
+        buffer += string
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        let name = Self.localName(elementName, qualifiedName: qName)
+        if name == "response" {
+            if let href {
+                do {
+                    if let path = try resolve(href) {
+                        let trimmedLastModified = lastModified?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedEtag = etag?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        entries.append(WebDavPropfindEntry(
+                            path: path,
+                            lastModified: trimmedLastModified?.isEmpty == false ? trimmedLastModified : nil,
+                            etag: trimmedEtag?.isEmpty == false ? trimmedEtag : nil
+                        ))
+                    }
+                } catch {
+                    failure = error
+                    parser.abortParsing()
+                }
+            }
+            inResponse = false
+            href = nil
+            lastModified = nil
+            etag = nil
+            capture = nil
+            buffer = ""
+            return
+        }
+        guard capture == name else { return }
+        let value = buffer
+        switch name {
+        case "href": href = value
+        case "getlastmodified": lastModified = value
+        case "getetag": etag = value
+        default: break
+        }
+        capture = nil
+        buffer = ""
+    }
+
+    func parser(_ parser: XMLParser, parseErrorOccurred parseError: Error) {
+        if failure == nil {
+            failure = WebDavError.malformedObject("PROPFIND XML 无法解析")
+        }
+    }
 }
 
 internal final class WebDavHrefParser: NSObject, XMLParserDelegate {

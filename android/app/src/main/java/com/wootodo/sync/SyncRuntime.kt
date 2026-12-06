@@ -110,6 +110,10 @@ object SyncFailurePolicy {
             SyncFailureDescription("WebDAV 账号或应用密码无效，请重新配置账号", false)
         is WebDavException.Transport ->
             SyncFailureDescription("WebDAV 服务暂时不可达，网络恢复后会自动重试", true)
+        is WebDavException.RateLimited -> SyncFailureDescription(
+            "${error.message}；本地任务不受影响，请勿连续重试",
+            false,
+        )
         is WebDavException.Http -> {
             val retryable = WebDavRetryPolicy.isRetryableHttpStatus(error.statusCode)
             val message = when {

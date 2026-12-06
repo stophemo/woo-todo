@@ -7,6 +7,8 @@ public enum WebDavError: Error, Equatable, LocalizedError, Sendable {
     case transport(String)
     case invalidResponse
     case http(Int)
+    /// 供应商通过 503 响应体表达的账号级限流；不应继续快速重试。
+    case rateLimited(retryAfter: Int?)
     case objectConflict(String)
     case malformedObject(String)
 
@@ -18,6 +20,12 @@ public enum WebDavError: Error, Equatable, LocalizedError, Sendable {
         case .transport(let message): "WebDAV 网络请求失败：\(message)"
         case .invalidResponse: "WebDAV 服务返回了无效的 HTTP 响应"
         case .http(let status): "WebDAV 服务返回 HTTP \(status)"
+        case .rateLimited(let retryAfter):
+            if let retryAfter {
+                "WebDAV 请求已达账号限流，请等待约 \(max(1, Int(ceil(Double(retryAfter) / 60)))) 分钟"
+            } else {
+                "WebDAV 请求已达账号限流，请等待约 30 分钟"
+            }
         case .objectConflict(let path): "WebDAV 对象发生冲突：\(path)"
         case .malformedObject(let message): "WebDAV 同步对象无效：\(message)"
         }

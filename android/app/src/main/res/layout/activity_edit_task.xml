@@ -60,6 +60,32 @@
             android:imeOptions="actionNext"
             android:inputType="textCapSentences" />
 
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/reminder_switch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/task_reminder_enabled" />
+
+        <Button
+            android:id="@+id/reminder_time_button"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/task_reminder_not_set"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/reminder_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:text="@string/task_reminder_hint"
+            android:textAppearance="?attr/textAppearanceBodySmall"
+            android:textColor="@color/muted"
+            android:visibility="gone" />
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -149,35 +175,6 @@
                 android:textAppearance="?attr/textAppearanceBodySmall"
                 android:textColor="@color/muted" />
         </LinearLayout>
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="@string/task_reminder"
-            android:textStyle="bold" />
-
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/reminder_switch"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/task_reminder_enabled" />
-
-        <Button
-            android:id="@+id/reminder_time_button"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/task_reminder_not_set" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingStart="4dp"
-            android:paddingEnd="4dp"
-            android:text="@string/task_reminder_hint"
-            android:textAppearance="?attr/textAppearanceBodySmall"
-            android:textColor="@color/muted" />
 
         <Button
             android:id="@+id/save_button"

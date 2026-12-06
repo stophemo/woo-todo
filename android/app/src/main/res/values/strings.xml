@@ -137,11 +137,11 @@
     <string name="reminder_settings_title">晚间任务提醒</string>
     <string name="reminder_enabled">启用晚间任务提醒</string>
     <string name="reminder_settings_message">到点后会汇总明天要进行、明天开始或已经逾期的任务；没有安排时也会提示明天暂时空闲。</string>
-    <string name="task_reminder">任务提醒</string>
-    <string name="task_reminder_enabled">在指定时间提醒</string>
+    <string name="task_reminder">闹钟提醒</string>
+    <string name="task_reminder_enabled">添加闹钟提醒</string>
     <string name="task_reminder_not_set">选择提醒时间</string>
-    <string name="task_reminder_time">提醒：%1$s</string>
-    <string name="task_reminder_hint">提醒会在任务日期当天的这个时间触发。</string>
+    <string name="task_reminder_time">提醒时间：%1$s</string>
+    <string name="task_reminder_hint">开启后会在任务日期当天提醒；未设置任务日期时会自动设为今天。</string>
     <string name="task_reminder_title">待办提醒</string>
     <string name="task_reminder_channel_name">待办提醒</string>
     <string name="task_reminder_channel_description">按每条待办设置的时间发送本地通知</string>

@@ -52,6 +52,7 @@ class EditTaskActivity : AppCompatActivity() {
     private lateinit var endDateButton: Button
     private lateinit var reminderSwitch: SwitchCompat
     private lateinit var reminderTimeButton: Button
+    private lateinit var reminderHint: TextView
     private lateinit var repeatDailySwitch: SwitchCompat
     private lateinit var saveButton: Button
     private lateinit var deleteButton: Button
@@ -84,6 +85,7 @@ class EditTaskActivity : AppCompatActivity() {
         endDateButton = findViewById(R.id.end_date_button)
         reminderSwitch = findViewById(R.id.reminder_switch)
         reminderTimeButton = findViewById(R.id.reminder_time_button)
+        reminderHint = findViewById(R.id.reminder_hint)
         repeatDailySwitch = findViewById(R.id.repeat_daily_switch)
         saveButton = findViewById(R.id.save_button)
         deleteButton = findViewById(R.id.delete_button)
@@ -108,6 +110,7 @@ class EditTaskActivity : AppCompatActivity() {
                 repeatDailySwitch.isChecked = false
                 endDateEnabled = false
                 endDateSwitch.isChecked = false
+                reminderSwitch.isChecked = false
             }
             updateDateButtons()
             updateReminderControls()
@@ -122,7 +125,13 @@ class EditTaskActivity : AppCompatActivity() {
         }
         startDateButton.setOnClickListener { showDatePicker(isStart = true) }
         endDateButton.setOnClickListener { showDatePicker(isStart = false) }
-        reminderSwitch.setOnCheckedChangeListener { _, _ -> updateReminderControls() }
+        reminderSwitch.setOnCheckedChangeListener { _, checked ->
+            // 闹钟提醒必须有任务日期；首次开启时自动补充今天的日期。
+            if (checked && !dateRangeEnabled) {
+                dateRangeSwitch.isChecked = true
+            }
+            updateReminderControls()
+        }
         reminderTimeButton.setOnClickListener { showReminderTimePicker() }
         saveButton.setOnClickListener { saveTask() }
         deleteButton.setOnClickListener { confirmDelete() }
@@ -260,11 +269,11 @@ class EditTaskActivity : AppCompatActivity() {
     }
 
     private fun updateReminderControls() {
-        val available = dateRangeEnabled
-        reminderSwitch.isEnabled = available
-        if (!available) reminderSwitch.isChecked = false
-        reminderTimeButton.isEnabled = available && reminderSwitch.isChecked
-        reminderTimeButton.text = if (reminderSwitch.isChecked && available) {
+        val checked = reminderSwitch.isChecked
+        reminderTimeButton.isVisible = checked
+        reminderHint.isVisible = checked
+        reminderTimeButton.isEnabled = dateRangeEnabled && checked
+        reminderTimeButton.text = if (checked && dateRangeEnabled) {
             getString(R.string.task_reminder_time, reminderTime.toString())
         } else {
             getString(R.string.task_reminder_not_set)

@@ -118,6 +118,7 @@ impl TaskRepository {
         quest_line: QuestLine,
         repeats: bool,
         reminder_time: Option<ReminderTime>,
+        reminder_date: Option<NaiveDate>,
         deadline_date: Option<NaiveDate>,
         now: i64,
     ) -> CoreResult<String> {
@@ -132,6 +133,7 @@ impl TaskRepository {
             sort_order,
             now,
             reminder_time,
+            reminder_date,
             deadline_date,
             None,
         )?;
@@ -150,6 +152,7 @@ impl TaskRepository {
         quest_line: QuestLine,
         repeats: bool,
         reminder_time: Option<ReminderTime>,
+        reminder_date: Option<NaiveDate>,
         deadline_date: Option<NaiveDate>,
         now: i64,
     ) -> CoreResult<bool> {
@@ -176,11 +179,8 @@ impl TaskRepository {
             current.sort_order = self.next_sort_order(time_type, period_start, &quest_line)?;
         }
         current.updated_at = now;
-        current.reminder_time = if time_type == TimeType::Someday {
-            None
-        } else {
-            reminder_time
-        };
+        current.reminder_time = reminder_time;
+        current.reminder_date = reminder_date;
         current.deadline_date = deadline_date;
         self.save(&current)?;
         Ok(true)
@@ -956,9 +956,13 @@ impl TaskRepository {
               updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
               settled_at INTEGER,
               reminder_time TEXT,
+              reminder_date TEXT,
               deadline_date TEXT,
-              CHECK((time_type = 'someday' AND period_start IS NULL AND recurrence = 'once' AND reminder_time IS NULL)
+              CHECK((time_type = 'someday' AND period_start IS NULL AND recurrence = 'once'
+                       AND ((reminder_time IS NULL AND reminder_date IS NULL)
+                            OR (reminder_time IS NOT NULL AND reminder_date IS NOT NULL)))
                  OR (time_type != 'someday' AND period_start IS NOT NULL)),
+              CHECK(reminder_date IS NULL OR reminder_time IS NOT NULL),
               CHECK((status = 'pending' AND settled_at IS NULL) OR (status != 'pending' AND settled_at IS NOT NULL))
             );
             CREATE INDEX IF NOT EXISTS idx_tasks_scope ON tasks(time_type, period_start);
@@ -1029,12 +1033,74 @@ impl TaskRepository {
             self.connection
                 .execute("ALTER TABLE tasks ADD COLUMN deadline_date TEXT", [])?;
         }
+        if !self.has_tasks_column("reminder_date")? {
+            self.connection
+                .execute("ALTER TABLE tasks ADD COLUMN reminder_date TEXT", [])?;
+        }
+        let tasks_sql: String = self.connection.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'",
+            [],
+            |row| row.get(0),
+        )?;
+        // 旧表的 CHECK 禁止闲时任务携带提醒，SQLite 无法直接修改约束，只能重建。
+        if !tasks_sql.contains("reminder_date IS NULL") {
+            self.rebuild_tasks_table()?;
+        }
         let version: i64 = self
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version < 3 {
-            self.connection.pragma_update(None, "user_version", 3)?;
+        if version < 4 {
+            self.connection.pragma_update(None, "user_version", 4)?;
         }
+        Ok(())
+    }
+
+    fn rebuild_tasks_table(&self) -> CoreResult<()> {
+        self.connection.execute_batch(
+            r#"
+            BEGIN;
+            ALTER TABLE tasks RENAME TO tasks_legacy;
+            DROP INDEX IF EXISTS idx_tasks_scope;
+            DROP INDEX IF EXISTS idx_tasks_status;
+            CREATE TABLE tasks(
+              id TEXT NOT NULL PRIMARY KEY,
+              series_id TEXT NOT NULL,
+              title TEXT NOT NULL,
+              time_type TEXT NOT NULL CHECK(time_type IN ('day','week','month','someday')),
+              period_start TEXT,
+              quest_line TEXT NOT NULL CHECK(quest_line IN ('main','side','extra')),
+              status TEXT NOT NULL CHECK(status IN ('pending','completed','pass')),
+              recurrence TEXT NOT NULL CHECK(recurrence IN ('once','repeat')),
+              sort_order INTEGER NOT NULL CHECK(sort_order >= 0),
+              created_at INTEGER NOT NULL CHECK(created_at >= 0),
+              updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+              settled_at INTEGER,
+              reminder_time TEXT,
+              reminder_date TEXT,
+              deadline_date TEXT,
+              CHECK((time_type = 'someday' AND period_start IS NULL AND recurrence = 'once'
+                       AND ((reminder_time IS NULL AND reminder_date IS NULL)
+                            OR (reminder_time IS NOT NULL AND reminder_date IS NOT NULL)))
+                 OR (time_type != 'someday' AND period_start IS NOT NULL)),
+              CHECK(reminder_date IS NULL OR reminder_time IS NOT NULL),
+              CHECK((status = 'pending' AND settled_at IS NULL) OR (status != 'pending' AND settled_at IS NOT NULL))
+            );
+            INSERT INTO tasks(
+              id, series_id, title, time_type, period_start, quest_line, status,
+              recurrence, sort_order, created_at, updated_at, settled_at, reminder_time,
+              reminder_date, deadline_date
+            )
+            SELECT
+              id, series_id, title, time_type, period_start, quest_line, status,
+              recurrence, sort_order, created_at, updated_at, settled_at, reminder_time,
+              reminder_date, deadline_date
+            FROM tasks_legacy;
+            DROP TABLE tasks_legacy;
+            CREATE INDEX IF NOT EXISTS idx_tasks_scope ON tasks(time_type, period_start);
+            CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+            COMMIT;
+            "#,
+        )?;
         Ok(())
     }
 
@@ -1984,6 +2050,7 @@ fn is_pristine_backup_destination(connection: &Connection) -> CoreResult<bool> {
 fn read_task(row: &Row<'_>) -> rusqlite::Result<TodoTask> {
     let period_start: Option<String> = row.get("period_start")?;
     let reminder_time: Option<String> = row.get("reminder_time")?;
+    let reminder_date: Option<String> = row.get("reminder_date")?;
     let deadline_date: Option<String> = row.get("deadline_date")?;
     Ok(TodoTask {
         id: row.get("id")?,
@@ -2002,6 +2069,7 @@ fn read_task(row: &Row<'_>) -> rusqlite::Result<TodoTask> {
         reminder_time: reminder_time
             .map(|value| ReminderTime::parse(&value).map_err(sql_conversion))
             .transpose()?,
+        reminder_date: reminder_date.map(|value| parse_date(&value)).transpose()?,
         deadline_date: deadline_date.map(|value| parse_date(&value)).transpose()?,
     })
 }
@@ -2030,8 +2098,8 @@ fn upsert(transaction: &Transaction<'_>, task: &TodoTask) -> CoreResult<()> {
         INSERT INTO tasks(
           id, series_id, title, time_type, period_start, quest_line, status,
           recurrence, sort_order, created_at, updated_at, settled_at, reminder_time,
-          deadline_date
-        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+          reminder_date, deadline_date
+        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
         ON CONFLICT(id) DO UPDATE SET
           series_id = excluded.series_id, title = excluded.title,
           time_type = excluded.time_type, period_start = excluded.period_start,
@@ -2039,7 +2107,7 @@ fn upsert(transaction: &Transaction<'_>, task: &TodoTask) -> CoreResult<()> {
           recurrence = excluded.recurrence, sort_order = excluded.sort_order,
           created_at = excluded.created_at, updated_at = excluded.updated_at,
           settled_at = excluded.settled_at, reminder_time = excluded.reminder_time,
-          deadline_date = excluded.deadline_date
+          reminder_date = excluded.reminder_date, deadline_date = excluded.deadline_date
         "#,
         params![
             task.id,
@@ -2056,6 +2124,8 @@ fn upsert(transaction: &Transaction<'_>, task: &TodoTask) -> CoreResult<()> {
             task.updated_at,
             task.settled_at,
             task.reminder_time.map(ReminderTime::wire_value),
+            task.reminder_date
+                .map(|value| value.format("%Y-%m-%d").to_string()),
             task.deadline_date
                 .map(|value| value.format("%Y-%m-%d").to_string()),
         ],

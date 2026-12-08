@@ -272,6 +272,7 @@ fn create_task(repository: &mut TaskRepository, title: &str, now: i64) -> String
             false,
             None,
             None,
+            None,
             now,
         )
         .unwrap()
@@ -538,6 +539,7 @@ fn remote_apply_is_idempotent_and_tampered_pages_roll_back_cursor_and_data() {
         100,
         None,
         None,
+        None,
         Some("00000000-0000-4000-8000-000000000901".to_owned()),
     )
     .unwrap();
@@ -583,6 +585,7 @@ fn settled_someday(id: &str, state: TaskState, settled_at: i64) -> TodoTask {
         false,
         0,
         100,
+        None,
         None,
         None,
         Some(id.to_owned()),
@@ -659,6 +662,7 @@ fn remote_reopen_allows_expired_once_and_rejects_expired_repeat() {
         false,
         0,
         100,
+        None,
         None,
         None,
         Some(identifier.to_owned()),
@@ -798,6 +802,7 @@ fn reset_cursor_clears_local_cursor_without_touching_data_or_history() {
         100,
         None,
         None,
+        None,
         Some("00000000-0000-4000-8000-000000000911".to_owned()),
     )
     .unwrap();
@@ -846,6 +851,7 @@ fn applied_operation_history_stays_bounded_after_many_worker_syncs() {
         false,
         0,
         100,
+        None,
         None,
         None,
         Some("00000000-0000-4000-8000-000000000912".to_owned()),
@@ -908,6 +914,7 @@ fn webdav_applied_operation_history_stays_bounded_after_many_syncs() {
         false,
         0,
         100,
+        None,
         None,
         None,
         Some("00000000-0000-4000-8000-000000000913".to_owned()),

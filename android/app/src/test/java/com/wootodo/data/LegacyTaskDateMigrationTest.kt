@@ -37,7 +37,7 @@ class LegacyTaskDateMigrationTest {
             end = LocalDate.of(2026, 11, 25),
         )
         val daily = task(
-            "铲屎",
+            "检查库存",
             start = LocalDate.of(2026, 11, 23),
             end = LocalDate.of(2026, 11, 24),
             recurrence = TaskRecurrence.DAILY,

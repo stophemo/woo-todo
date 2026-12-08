@@ -533,6 +533,7 @@ object BackupPackageCodec {
                 createdAt = root.long("createdAt", "$path.createdAt", 0..WIRE_MAXIMUM_SAFE_INTEGER),
                 updatedAt = root.long("updatedAt", "$path.updatedAt", 0..WIRE_MAXIMUM_SAFE_INTEGER),
                 reminderTime = root.optionalNullableString("reminderTime", "$path.reminderTime"),
+                reminderDate = root.optionalNullableString("reminderDate", "$path.reminderDate"),
                 settledAt = root.nullableLong(
                     "settledAt",
                     "$path.settledAt",
@@ -643,6 +644,9 @@ object BackupPackageCodec {
         if (task.reminderTime != null) {
             append(",\"reminderTime\":").appendJsonString(task.reminderTime)
         }
+        if (task.reminderDate != null) {
+            append(",\"reminderDate\":").appendJsonString(task.reminderDate)
+        }
         if (task.deadlineDate != null) {
             append(",\"deadlineDate\":").appendJsonString(task.deadlineDate)
         }
@@ -667,8 +671,8 @@ object BackupPackageCodec {
         "periodStart", "timezone", "questLine", "state", "recurrence", "sortOrder",
         "createdAt", "updatedAt", "settledAt",
     )
-    // deadlineDate 与 reminderTime 一样是可选字段：旧备份缺少时等同 null（task.schema.json）。
-    private val TASK_OPTIONAL_KEYS = setOf("reminderTime", "deadlineDate")
+    // deadlineDate 与 reminderTime/reminderDate 一样是可选字段：旧备份缺少时等同 null。
+    private val TASK_OPTIONAL_KEYS = setOf("reminderTime", "reminderDate", "deadlineDate")
     private val TOMBSTONE_KEYS = setOf("protocolVersion", "entityType", "id", "deletedAt")
     private val CREDENTIAL_KEYS =
         setOf("endpoint", "vaultId", "deviceId", "deviceToken", "vaultKey")

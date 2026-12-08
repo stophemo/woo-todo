@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var appUpdateController: AppUpdateController?
     private var localDataManager: LocalDataManager?
     private var wakeObserver: NSObjectProtocol?
+    private var notificationRefreshTask: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMainMenu()
@@ -210,7 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ) { [weak self] _ in
                     Task { @MainActor [weak self] in
                         self?.dayCounterStore?.refreshDate()
+                        self?.todayStore?.settleRecurringTasks()
                         self?.appUpdateController?.checkAutomatically()
+                        self?.refreshTaskNotifications()
                     }
                 }
             }
@@ -252,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if runtime.allowsExternalServices {
                 syncSettingsStore.start()
                 refreshTaskNotifications()
+                startNotificationRefreshLoop()
             }
             switch runtime.initialScreen {
             case let .main(section):
@@ -293,6 +297,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appUpdateController?.checkAutomatically()
         syncSettingsStore?.requestSync(.wake)
         mcpSettingsStore?.restartIfNeeded()
+        // 电脑长时间休眠或跨天后，重新结算并滚动提醒窗口。
+        dayCounterStore?.refreshDate()
+        todayStore?.settleRecurringTasks()
+        refreshTaskNotifications()
     }
 
     func applicationShouldHandleReopen(
@@ -307,6 +315,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        notificationRefreshTask?.cancel()
+        notificationRefreshTask = nil
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
@@ -512,14 +522,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let taskNotificationScheduler,
               let dailyDigestSettingsStore else { return }
         do {
+            // 一条快照同时供候选任务、晚间汇总和 tombstone 判断使用，避免状态漂移。
+            let tasks = try repository.fetchAll()
+            let deletedTaskIDs = try repository.deletedTaskIDs()
             taskNotificationScheduler.synchronize(
-                try repository.fetchAll(),
+                tasks,
+                deletedTaskIDs: deletedTaskIDs,
                 digest: dailyDigestSettingsStore.configuration
             )
         } catch {
             logger.error(
                 "刷新任务提醒失败：\(error.localizedDescription, privacy: .public)"
             )
+        }
+    }
+
+    /// 应用活跃时有限滚动未来提醒窗口，避免为遥远的未来预创建任务或无界 UN 计划。
+    private func startNotificationRefreshLoop() {
+        notificationRefreshTask?.cancel()
+        notificationRefreshTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(6 * 60 * 60))
+                guard !Task.isCancelled, let self else { return }
+                self.dayCounterStore?.refreshDate()
+                self.todayStore?.settleRecurringTasks()
+                self.refreshTaskNotifications()
+            }
         }
     }
 

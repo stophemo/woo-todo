@@ -100,6 +100,7 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         case createdAt
         case updatedAt
         case reminderTime
+        case reminderDate
         case settledAt
     }
 
@@ -119,6 +120,7 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
     public let createdAt: Int64
     public let updatedAt: Int64
     public let reminderTime: String?
+    public let reminderDate: String?
     public let settledAt: Int64?
 
     public init(
@@ -136,6 +138,7 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         createdAt: Int64,
         updatedAt: Int64,
         reminderTime: String? = nil,
+        reminderDate: String? = nil,
         settledAt: Int64?
     ) throws {
         self.protocolVersion = 1
@@ -154,6 +157,7 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.reminderTime = reminderTime
+        self.reminderDate = reminderDate
         self.settledAt = settledAt
         try validate()
     }
@@ -166,7 +170,7 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
                 "timeType", "periodStart", "timezone", "questLine", "state",
                 "recurrence", "sortOrder", "createdAt", "updatedAt", "settledAt",
             ],
-            optional: ["reminderTime", "deadlineDate"]
+            optional: ["reminderTime", "reminderDate", "deadlineDate"]
         )
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard container.contains(.periodStart), container.contains(.settledAt) else {
@@ -195,6 +199,7 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         self.createdAt = try container.decode(Int64.self, forKey: .createdAt)
         self.updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
         self.reminderTime = try container.decodeIfPresent(String.self, forKey: .reminderTime)
+        self.reminderDate = try container.decodeIfPresent(String.self, forKey: .reminderDate)
         self.settledAt = try container.decodeIfPresent(Int64.self, forKey: .settledAt)
         try validate()
     }
@@ -224,6 +229,9 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         try container.encode(updatedAt, forKey: .updatedAt)
         if let reminderTime {
             try container.encode(reminderTime, forKey: .reminderTime)
+        }
+        if let reminderDate {
+            try container.encode(reminderDate, forKey: .reminderDate)
         }
         if let settledAt {
             try container.encode(settledAt, forKey: .settledAt)
@@ -257,12 +265,17 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
               (0...Self.maximumSafeInteger).contains(updatedAt),
               deadlineDate.map({ Self.isValidPeriodStart($0, for: .day) }) ?? true,
               reminderTime.map(Self.isValidReminderTime) ?? true,
+              reminderDate.map({ Self.isValidPeriodStart($0, for: .day) }) ?? true,
+              reminderDate == nil || reminderTime != nil,
               settledAt.map({ (0...Self.maximumSafeInteger).contains($0) }) ?? true else {
             throw TaskPayloadValidationError.invalidField("range")
         }
 
         if timeType == .someday {
-            guard periodStart == nil, recurrence == .once, reminderTime == nil else {
+            // 无任务日期时仍可使用显式提醒日期加时间；仅设置提醒时间而没有日期保持无效。
+            guard periodStart == nil,
+                  recurrence == .once,
+                  reminderTime == nil || reminderDate != nil else {
                 throw TaskPayloadValidationError.invalidStateCombination
             }
         } else {

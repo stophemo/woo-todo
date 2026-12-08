@@ -79,7 +79,13 @@
         "reminderTime": {
           "type": ["string", "null"],
           "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
-          "description": "可选提醒墙钟时间，按任务 timezone 与 periodStart 解释；旧正文缺少该字段时等同 null。"
+          "description": "可选提醒墙钟时间，按任务 timezone 解释；旧正文缺少该字段时等同 null。"
+        },
+        "reminderDate": {
+          "type": ["string", "null"],
+          "format": "date",
+          "pattern": "^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "可选提醒日期，必须与非空 reminderTime 配对。旧正文缺少该字段时按 periodStart 当天提醒；无日期一次性任务可显式提供 reminderDate + reminderTime。"
         },
         "settledAt": {
           "type": ["integer", "null"],
@@ -93,11 +99,32 @@
           "then": {
             "properties": {
               "periodStart": { "type": "null" },
-              "recurrence": { "const": "once" },
-              "reminderTime": { "type": "null" }
-            }
+              "recurrence": { "const": "once" }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": { "reminderTime": { "type": "string" } },
+                  "required": ["reminderTime"]
+                },
+                "then": {
+                  "properties": { "reminderDate": { "type": "string" } },
+                  "required": ["reminderDate"]
+                }
+              }
+            ]
           },
           "else": { "properties": { "periodStart": { "type": "string" } } }
+        },
+        {
+          "if": {
+            "properties": { "reminderDate": { "type": "string" } },
+            "required": ["reminderDate"]
+          },
+          "then": {
+            "properties": { "reminderTime": { "type": "string" } },
+            "required": ["reminderTime"]
+          }
         },
         {
           "if": { "properties": { "timeType": { "const": "month" } } },

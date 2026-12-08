@@ -108,6 +108,78 @@ class SyncJsonCodecTest {
     }
 
     @Test
+    fun `无日期任务payload保留显式提醒日期和时间`() {
+        val payload = TaskInstancePayload(
+            id = "550e8400-e29b-41d4-a716-446655440000",
+            seriesId = "550e8400-e29b-41d4-a716-446655440000",
+            title = "无日期提醒",
+            timeType = WireTimeType.SOMEDAY,
+            periodStart = null,
+            timezone = "Asia/Shanghai",
+            questLine = "main",
+            state = WireTaskState.PENDING,
+            recurrence = WireRecurrence.ONCE,
+            sortOrder = 0,
+            createdAt = 1,
+            updatedAt = 1,
+            settledAt = null,
+            reminderDate = "2026-07-20",
+            reminderTime = "09:30",
+        )
+
+        val encoded = SyncJsonCodec.encodeTaskPayload(payload)
+        val json = JSONObject(encoded)
+        assertEquals("2026-07-20", json.getString("reminderDate"))
+        assertEquals("09:30", json.getString("reminderTime"))
+        assertEquals(payload, SyncJsonCodec.decodeTaskPayload(encoded))
+
+        val legacy = JSONObject(encoded)
+            .put("reminderDate", JSONObject.NULL)
+            .put("reminderTime", JSONObject.NULL)
+        assertEquals(
+            payload.copy(reminderDate = null, reminderTime = null),
+            SyncJsonCodec.decodeTaskPayload(legacy.toString()),
+        )
+    }
+
+    @Test
+    fun `显式提醒日期必须与时间成对且无日期任务不能只有时间`() {
+        val valid = JSONObject(
+            SyncJsonCodec.encodeTaskPayload(
+                TaskInstancePayload(
+                    id = "550e8400-e29b-41d4-a716-446655440000",
+                    seriesId = "550e8400-e29b-41d4-a716-446655440000",
+                    title = "提醒校验",
+                    timeType = WireTimeType.SOMEDAY,
+                    periodStart = null,
+                    timezone = "Asia/Shanghai",
+                    questLine = "main",
+                    state = WireTaskState.PENDING,
+                    recurrence = WireRecurrence.ONCE,
+                    sortOrder = 0,
+                    createdAt = 1,
+                    updatedAt = 1,
+                    settledAt = null,
+                    reminderDate = "2026-07-20",
+                    reminderTime = "09:30",
+                ),
+            ),
+        )
+
+        assertThrows(Exception::class.java) {
+            SyncJsonCodec.decodeTaskPayload(JSONObject(valid.toString()).remove("reminderTime").toString())
+        }
+        assertThrows(Exception::class.java) {
+            SyncJsonCodec.decodeTaskPayload(JSONObject(valid.toString()).remove("reminderDate").toString())
+        }
+        assertThrows(Exception::class.java) {
+            SyncJsonCodec.decodeTaskPayload(
+                JSONObject(valid.toString()).put("reminderDate", "2026-02-30").toString(),
+            )
+        }
+    }
+
+    @Test
     fun `自定义分类和日期范围payload字段正确`() {
         val ranged = TaskInstancePayload(
             id = "550e8400-e29b-41d4-a716-446655440000",

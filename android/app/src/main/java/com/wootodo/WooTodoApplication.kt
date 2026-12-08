@@ -11,6 +11,7 @@ import com.wootodo.data.LegacyTaskDateMigration
 import com.wootodo.data.SQLiteTaskStore
 import com.wootodo.data.TaskDatabase
 import com.wootodo.data.TaskRepository
+import com.wootodo.data.TaskRepositoryProvider
 import com.wootodo.display.DayCounterPreferences
 import com.wootodo.reminder.NotificationHelper
 import com.wootodo.reminder.ReminderScheduler
@@ -56,7 +57,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class WooTodoApplication : Application() {
+class WooTodoApplication : Application(), TaskRepositoryProvider {
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val automaticSyncGate = AutomaticSyncRequestGate()
     private val foregroundSyncGate = ForegroundSyncGate()
@@ -68,7 +69,7 @@ class WooTodoApplication : Application() {
     }
     val database: TaskDatabase by lazy { TaskDatabase(this) }
     val taskStore: SQLiteTaskStore by lazy { SQLiteTaskStore(database) }
-    val taskRepository: TaskRepository by lazy { TaskRepository(taskStore) }
+    override val taskRepository: TaskRepository by lazy { TaskRepository(taskStore) }
     val webDavCredentialsStore by lazy { AndroidWebDavCredentialsStore(this) }
     val syncStatusPreferences by lazy { SyncStatusPreferences(this) }
     val legacySyncNotice by lazy { LegacySyncNotice(this) }
@@ -482,7 +483,7 @@ class WooTodoApplication : Application() {
     }
 
     /** 本地编辑后先合批，避免连续写入触发多次完整 WebDAV 扫描；写入已落入 SQLite outbox。 */
-    fun notifyLocalMutation() {
+    override fun notifyLocalMutation() {
         TaskReminderScheduler.scheduleAllAsync(this)
         mutationSyncJob?.cancel()
         mutationSyncJob = applicationScope.launch {

@@ -72,6 +72,8 @@ object RecurringTaskSettler {
                 createdAt = now,
                 updatedAt = now,
                 settledAt = null,
+                // 显式提醒日期随任务日期整体平移，保留“提前几天提醒”的语义。
+                reminderDate = task.reminderDate?.plusDays(duration),
                 reminderTime = task.reminderTime,
                 recurrence = TaskRecurrence.DAILY,
             )

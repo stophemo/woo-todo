@@ -77,6 +77,29 @@ struct TaskModelTests {
         #expect(task.reminderTime == reminder)
     }
 
+    @Test("无任务日期可使用显式提醒日期")
+    func reminderDateAllowsUndatedTask() throws {
+        let reminder = try TaskReminderTime(hour: 9, minute: 0)
+        let reminderDate = date("2026-08-01")
+        let task = try TodoTask(
+            title: "闲时提醒",
+            categoryID: "main",
+            reminderTime: reminder,
+            reminderDate: reminderDate
+        )
+        #expect(task.startDate == nil)
+        #expect(task.reminderTime == reminder)
+        #expect(task.reminderDate == reminderDate)
+
+        #expect(throws: TaskValidationError.invalidReminderDate) {
+            try TodoTask(
+                title: "只有提醒日期",
+                categoryID: "main",
+                reminderDate: reminderDate
+            )
+        }
+    }
+
     @Test("分类定义校验并补齐未分类")
     func categoryValidationAndNormalization() throws {
         #expect(TaskCategory.defaults.map(\.id) == ["inbox"])

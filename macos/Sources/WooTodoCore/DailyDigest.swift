@@ -25,6 +25,7 @@ public enum DailyDigestBuilder {
     public static func message(
         tasks: [TodoTask],
         on referenceDate: Date,
+        deletedTaskIDs: Set<UUID> = [],
         calendar: Calendar = TodoTask.protocolCalendar
     ) -> DailyDigestMessage {
         let tomorrow = calendar.date(
@@ -32,9 +33,28 @@ public enum DailyDigestBuilder {
             value: 1,
             to: calendar.startOfDay(for: referenceDate)
         ) ?? referenceDate
-        var tasksForTomorrow = tasks
+
+        // 以明天为观察点做只读结算，得到“明天实际会存在的待办”。
+        // 不能把任意历史 daily 记录直接补进汇总：已完成、已删除（tombstone）
+        // 或长期未结算的任务都可能残留，只有投影后的有效 pending 才能展示。
+        let projection = RecurringTaskSettler.settle(
+            tasks: tasks,
+            today: tomorrow,
+            now: referenceDate,
+            deletedTaskIDs: deletedTaskIDs
+        )
+        var projectedByID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
+        for task in projection.updatedTasks {
+            projectedByID[task.id] = task
+        }
+        for task in projection.createdTasks {
+            projectedByID[task.id] = task
+        }
+
+        let tasksForTomorrow = projectedByID.values
             .filter { task in
-                guard task.status == .pending else { return false }
+                guard task.status == .pending,
+                      !deletedTaskIDs.contains(task.id) else { return false }
                 return TaskDateState.isActive(task, on: tomorrow, calendar: calendar)
                     || TaskDateState.isOverdue(task, on: tomorrow, calendar: calendar)
             }
@@ -44,24 +64,6 @@ public enum DailyDigestBuilder {
                 if left != right { return left < right }
                 return TodoTask.displayOrder(lhs, rhs)
             }
-
-        // 每天重复任务的下一条通常要等当天结算后才生成；晚间汇总提前补上它的明日占位。
-        let todayStart = calendar.startOfDay(for: referenceDate)
-        let representedSeries = Set(tasksForTomorrow.map(\.seriesID))
-        var latestDailyBySeries: [UUID: TodoTask] = [:]
-        for task in tasks where task.recurrence == .daily {
-            guard let start = task.startDate,
-                  calendar.startOfDay(for: start) <= todayStart else { continue }
-            if let current = latestDailyBySeries[task.seriesID],
-               let currentStart = current.startDate,
-               currentStart >= start {
-                continue
-            }
-            latestDailyBySeries[task.seriesID] = task
-        }
-        tasksForTomorrow.append(contentsOf: latestDailyBySeries.values
-            .filter { !representedSeries.contains($0.seriesID) }
-            .sorted(by: TodoTask.displayOrder))
 
         guard !tasksForTomorrow.isEmpty else {
             return DailyDigestMessage(

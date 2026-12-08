@@ -114,7 +114,12 @@ class BackupPackageTest {
         val vector = fixture()
         val snapshot = BackupSnapshot(
             exportedAt = 1_784_259_000_000,
-            tasks = listOf(fixtureTask().copy(reminderTime = "08:30")),
+            tasks = listOf(
+                fixtureTask().copy(
+                    reminderDate = "2026-07-15",
+                    reminderTime = "08:30",
+                ),
+            ),
             syncCredentials = null,
         )
         val sealed = BackupPackageCodec.seal(
@@ -125,8 +130,10 @@ class BackupPackageTest {
             nonce = Base64Url.decode(vector.getJSONObject("cipher").getString("nonce")),
         )
 
-        assertEquals("08:30", BackupPackageCodec.open(sealed, vector.getString("password"))
-            .tasks.single().reminderTime)
+        val restored = BackupPackageCodec.open(sealed, vector.getString("password"))
+            .tasks.single()
+        assertEquals("2026-07-15", restored.reminderDate)
+        assertEquals("08:30", restored.reminderTime)
     }
 
     @Test

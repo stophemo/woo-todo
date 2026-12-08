@@ -125,6 +125,7 @@ data class Task(
     val createdAt: Long,
     val updatedAt: Long,
     val settledAt: Long?,
+    val reminderDate: LocalDate? = null,
     val reminderTime: LocalTime? = null,
     val recurrence: TaskRecurrence = TaskRecurrence.ONCE,
 )
@@ -140,6 +141,7 @@ data class TaskDraft(
     val categoryId: String = TaskCategories.INBOX_ID,
     val startDate: LocalDate? = null,
     val endDate: LocalDate? = null,
+    val reminderDate: LocalDate? = null,
     val reminderTime: LocalTime? = null,
     val sortOrder: Int? = null,
     val recurrence: TaskRecurrence = TaskRecurrence.ONCE,

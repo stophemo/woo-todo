@@ -603,6 +603,7 @@ mod tests {
                 false,
                 None,
                 None,
+                None,
                 1_000,
             )
             .unwrap();
@@ -634,6 +635,7 @@ mod tests {
                     chrono::NaiveDate::from_ymd_opt(2026, 7, 29).unwrap(),
                     QuestLine::main(),
                     false,
+                    None,
                     None,
                     None,
                     2_000,
@@ -676,6 +678,7 @@ mod tests {
                 chrono::NaiveDate::from_ymd_opt(2026, 7, 29).unwrap(),
                 QuestLine::main(),
                 false,
+                None,
                 None,
                 None,
                 1_000,

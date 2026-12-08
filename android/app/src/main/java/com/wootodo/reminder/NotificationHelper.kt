@@ -76,7 +76,11 @@ object NotificationHelper {
         NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
     }
 
-    fun showTaskReminder(context: Context, task: Task) {
+    /**
+     * 投影 occurrence 尚未落库，点击时打开真实锚点任务；没有可用锚点则回到主页，
+     * 不能把不存在的虚拟 id 传给编辑页。
+     */
+    fun showTaskReminder(context: Context, task: Task, openTaskId: String? = task.id) {
         if (ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
@@ -85,12 +89,19 @@ object NotificationHelper {
             return
         }
         val notificationId = task.id.hashCode()
+        val targetTaskId = openTaskId?.takeIf { it.isNotBlank() }
         val contentIntent = PendingIntent.getActivity(
             context,
             notificationId,
-            Intent(context, EditTaskActivity::class.java).apply {
-                putExtra(EditTaskActivity.EXTRA_TASK_ID, task.id)
-                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (targetTaskId != null) {
+                Intent(context, EditTaskActivity::class.java).apply {
+                    putExtra(EditTaskActivity.EXTRA_TASK_ID, targetTaskId)
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            } else {
+                Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

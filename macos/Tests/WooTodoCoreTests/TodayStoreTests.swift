@@ -32,7 +32,7 @@ struct TodayStoreTests {
         let yesterday = date("2026-11-19T00:00:00+08:00")
         let repository = TodayMemoryRepository(tasks: [
             try TodoTask(
-                title: "铲屎",
+                title: "检查库存",
                 categoryID: TaskCategory.inboxID,
                 startDate: yesterday,
                 endDate: yesterday,

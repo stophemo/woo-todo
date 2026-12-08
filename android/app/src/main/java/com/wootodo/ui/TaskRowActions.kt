@@ -57,6 +57,7 @@ internal fun Task.toRestoreDraft(): TaskDraft = TaskDraft(
     categoryId = categoryId,
     startDate = startDate,
     endDate = endDate,
+    reminderDate = reminderDate,
     reminderTime = reminderTime,
     sortOrder = sortOrder,
     recurrence = recurrence,

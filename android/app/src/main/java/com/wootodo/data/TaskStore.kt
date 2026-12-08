@@ -287,6 +287,7 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
                     createdAt = trashed.task.createdAt,
                     updatedAt = restoredAt,
                     settledAt = null,
+                    reminderDate = trashed.task.reminderDate,
                     reminderTime = trashed.task.reminderTime,
                     recurrence = trashed.task.recurrence,
                 )
@@ -593,7 +594,7 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
             if (cursor.moveToFirst()) categoryId else com.wootodo.domain.TaskCategories.INBOX_ID
         }
 
-    private fun TaskEntity.toContentValues(): ContentValues = ContentValues(14).apply {
+    private fun TaskEntity.toContentValues(): ContentValues = ContentValues(15).apply {
         put("id", id)
         put("series_id", seriesId)
         put("title", title)
@@ -607,6 +608,7 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
         put("updated_at", updatedAt)
         if (settledAt == null) putNull("settled_at") else put("settled_at", settledAt)
         if (reminderTime == null) putNull("reminder_time") else put("reminder_time", reminderTime.toString())
+        if (reminderDate == null) putNull("reminder_date") else put("reminder_date", reminderDate.toString())
         if (endDate == null) putNull("deadline_date") else put("deadline_date", endDate.toString())
     }
 
@@ -636,6 +638,9 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
             else -> maxOf(defaultEnd, deadline)
         }
         val effectiveStart = if (start == null && end != null) end else start
+        val parsedReminderDate = getColumnIndexOrThrow("reminder_date").let { index ->
+            if (isNull(index)) null else LocalDate.parse(getString(index))
+        }
         return TaskEntity(
             id = getString(getColumnIndexOrThrow("id")),
             seriesId = getString(getColumnIndexOrThrow("series_id")),
@@ -650,10 +655,11 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
             settledAt = getColumnIndexOrThrow("settled_at").let { index ->
                 if (isNull(index)) null else getLong(index)
             },
+            reminderDate = parsedReminderDate,
             reminderTime = getColumnIndexOrThrow("reminder_time").let { index ->
                 if (isNull(index)) {
                     null
-                } else if (effectiveStart == null) {
+                } else if (effectiveStart == null && parsedReminderDate == null) {
                     null
                 } else {
                     LocalTime.parse(getString(index))

@@ -11,7 +11,7 @@ struct RecurringTaskSettlerTests {
     @Test("未完成的每日任务记为放弃并生成今天的新任务")
     func missedTaskBecomesPassAndNextIsCreated() throws {
         let task = try makeTask(
-            title: "铲屎",
+            title: "检查库存",
             start: "2026-11-19",
             end: "2026-11-19",
             recurrence: .daily
@@ -43,7 +43,7 @@ struct RecurringTaskSettlerTests {
     @Test("连续漏做会逐日记录放弃并补齐到今天")
     func missedDaysAreRecorded() throws {
         let task = try makeTask(
-            title: "铲屎",
+            title: "检查库存",
             start: "2026-11-17",
             end: "2026-11-17",
             recurrence: .daily
@@ -67,7 +67,7 @@ struct RecurringTaskSettlerTests {
     @Test("已完成的上一条不会改写，但仍生成下一条")
     func completedTaskStillGeneratesNext() throws {
         var task = try makeTask(
-            title: "铲屎",
+            title: "检查库存",
             start: "2026-11-19",
             end: "2026-11-19",
             recurrence: .daily
@@ -89,7 +89,7 @@ struct RecurringTaskSettlerTests {
     @Test("重复结算保持幂等")
     func settlementIsIdempotent() throws {
         let task = try makeTask(
-            title: "铲屎",
+            title: "检查库存",
             start: "2026-11-19",
             end: "2026-11-19",
             recurrence: .daily
@@ -116,7 +116,7 @@ struct RecurringTaskSettlerTests {
     @Test("删除下一条后序列停止，不会每天复活")
     func deletedOccurrenceStopsSeries() throws {
         let task = try makeTask(
-            title: "铲屎",
+            title: "检查库存",
             start: "2026-11-19",
             end: "2026-11-19",
             recurrence: .daily
@@ -160,6 +160,24 @@ struct RecurringTaskSettlerTests {
             ).uuidString.lowercased()
                 == "ca7b0dc3-d6fa-57db-ad8f-568c71426692"
         )
+    }
+
+    @Test("每日下一个实例会平移显式提醒日期")
+    func nextOccurrenceShiftsReminderDate() throws {
+        let task = try TodoTask(
+            title: "提前提醒",
+            categoryID: TaskCategory.inboxID,
+            startDate: Self.day("2026-11-19"),
+            endDate: Self.day("2026-11-19"),
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: Self.day("2026-11-18"),
+            recurrence: .daily
+        )
+        let result = RecurringTaskSettler.settle(tasks: [task], today: today, now: now)
+
+        let next = try #require(result.createdTasks.first)
+        #expect(next.reminderDate == Self.day("2026-11-19"))
+        #expect(next.reminderTime == task.reminderTime)
     }
 
     @Test("每天重复必须设置日期")

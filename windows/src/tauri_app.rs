@@ -77,6 +77,7 @@ struct TaskView {
     state: TaskState,
     recurrence: Recurrence,
     reminder_time: Option<String>,
+    reminder_date: Option<NaiveDate>,
     deadline_date: Option<NaiveDate>,
     period_label: String,
 }
@@ -93,6 +94,7 @@ impl From<TodoTask> for TaskView {
             state: task.state,
             recurrence: task.recurrence,
             reminder_time: task.reminder_time.map(ReminderTime::wire_value),
+            reminder_date: task.reminder_date,
             deadline_date: task.deadline_date,
             period_label: rendered_period,
         }
@@ -154,6 +156,8 @@ struct CreateTaskInput {
     quest_line: QuestLine,
     repeats: bool,
     reminder_time: Option<String>,
+    #[serde(default)]
+    reminder_date: Option<NaiveDate>,
     deadline_date: Option<NaiveDate>,
 }
 
@@ -213,6 +217,7 @@ fn create_task(
                 input.quest_line,
                 input.repeats,
                 reminder_time,
+                input.reminder_date,
                 input.deadline_date,
                 now_millis(),
             )
@@ -245,6 +250,7 @@ fn update_task(
                 input.task.quest_line,
                 input.task.repeats,
                 reminder_time,
+                input.task.reminder_date,
                 input.task.deadline_date,
                 now_millis(),
             )

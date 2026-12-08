@@ -21,7 +21,7 @@ pub fn notification_plans(tasks: &[TodoTask]) -> Vec<NotificationPlan> {
             if task.state != TaskState::Pending {
                 return None;
             }
-            let date = task.period_start?;
+            let date = task.effective_reminder_date()?;
             let time = task.reminder_time?;
             let fire_date = date.format("%Y-%m-%d").to_string();
             let fire_time = time.wire_value();

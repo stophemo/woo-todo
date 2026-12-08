@@ -23,7 +23,8 @@ class PlanningReminderReceiver : BroadcastReceiver() {
             }
             try {
                 val repository = (appContext as WooTodoApplication).taskRepository
-                val summary = DailyDigestText.summary(repository.allTasks(), handledDate)
+                val tomorrow = handledDate.plusDays(1)
+                val summary = DailyDigestText.summary(repository.previewTasksOn(tomorrow), tomorrow)
                 NotificationHelper.showPlanningReminder(appContext, summary)
             } finally {
                 ReminderPreferences.markHandled(appContext, handledDate)

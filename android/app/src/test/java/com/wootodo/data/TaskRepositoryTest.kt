@@ -5,11 +5,15 @@ import com.wootodo.domain.Task
 import com.wootodo.domain.TaskCategories
 import com.wootodo.domain.TaskCategory
 import com.wootodo.domain.TaskDraft
+import com.wootodo.domain.TaskRecurrence
 import com.wootodo.domain.TaskStatus
+import com.wootodo.reminder.DailyDigestText
+import com.wootodo.reminder.TaskReminderPolicy
 import com.wootodo.ui.toRestoreDraft
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -98,6 +102,101 @@ class TaskRepositoryTest {
     }
 
     @Test
+    fun `无日期任务可设置显式提醒日期和时间`() = runBlocking {
+        val reminderDate = date.plusDays(3)
+        val reminderTime = LocalTime.of(9, 30)
+        val id = repository.create(
+            TaskDraft(
+                title = "无日期提醒",
+                reminderDate = reminderDate,
+                reminderTime = reminderTime,
+            ),
+        )
+
+        val task = repository.get(id)!!
+        assertNull(task.startDate)
+        assertNull(task.endDate)
+        assertEquals(reminderDate, task.reminderDate)
+        assertEquals(reminderTime, task.reminderTime)
+
+        assertTrue(
+            repository.update(
+                id,
+                TaskDraft(
+                    title = "改期提醒",
+                    reminderDate = reminderDate.plusDays(1),
+                    reminderTime = LocalTime.of(8, 0),
+                ),
+            ),
+        )
+        val updated = repository.get(id)!!
+        assertEquals(reminderDate.plusDays(1), updated.reminderDate)
+        assertEquals(LocalTime.of(8, 0), updated.reminderTime)
+    }
+
+    @Test
+    fun `旧任务提醒时间继续使用任务日期而不写显式日期`() = runBlocking {
+        val id = repository.create(
+            TaskDraft(
+                title = "旧提醒",
+                startDate = date,
+                reminderTime = LocalTime.of(18, 0),
+            ),
+        )
+
+        val task = repository.get(id)!!
+        assertEquals(date, task.startDate)
+        assertNull(task.reminderDate)
+        assertEquals(LocalTime.of(18, 0), task.reminderTime)
+    }
+
+    @Test
+    fun `提醒日期与时间必须成对且无日期任务需要显式日期`() = runBlocking {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                repository.create(
+                    TaskDraft(
+                        title = "缺时间",
+                        reminderDate = date.plusDays(1),
+                    ),
+                )
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                repository.create(
+                    TaskDraft(
+                        title = "缺日期",
+                        reminderTime = LocalTime.of(9, 0),
+                    ),
+                )
+            }
+        }
+
+        val id = repository.create(
+            TaskDraft(
+                title = "有效提醒",
+                startDate = date,
+                reminderDate = date.plusDays(1),
+                reminderTime = LocalTime.of(9, 0),
+            ),
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                repository.update(
+                    id,
+                    TaskDraft(
+                        title = "更新缺时间",
+                        startDate = date,
+                        reminderDate = date.plusDays(2),
+                    ),
+                )
+            }
+        }
+        Unit
+    }
+
+    @Test
     fun `标题上限按Unicode code point计算`() = runBlocking {
         val valid = "😀".repeat(120)
         val id = repository.create(TaskDraft(title = valid))
@@ -132,6 +231,8 @@ class TaskRepositoryTest {
                 title = "误删任务",
                 startDate = date,
                 endDate = date.plusDays(1),
+                reminderDate = date.plusDays(1),
+                reminderTime = LocalTime.of(9, 30),
             ),
         )
         val original = repository.get(id)!!
@@ -152,6 +253,8 @@ class TaskRepositoryTest {
         assertEquals(original.title, restored.title)
         assertEquals(original.startDate, restored.startDate)
         assertEquals(original.endDate, restored.endDate)
+        assertEquals(original.reminderDate, restored.reminderDate)
+        assertEquals(original.reminderTime, restored.reminderTime)
         assertEquals(TaskStatus.PENDING, restored.status)
         assertNull(repository.get(id))
     }
@@ -207,6 +310,52 @@ class TaskRepositoryTest {
         assertEquals(setOf(overdue, active, undated, settledToday), ids)
         assertFalse(future in ids)
         assertFalse(settledYesterday in ids)
+    }
+
+    @Test
+    fun `长日期范围内已完成的每日任务不在明日汇总中复活`() = runBlocking {
+        val completed = repository.create(
+            TaskDraft("检查库存", startDate = date.minusDays(10), endDate = date.plusYears(3), recurrence = TaskRecurrence.DAILY),
+        )
+        repository.settle(completed, TaskStatus.COMPLETED)
+        repository.create(
+            TaskDraft("整理报表", startDate = date.minusDays(7), endDate = date.plusYears(6), recurrence = TaskRecurrence.DAILY),
+        )
+        for (targetDate in listOf(date.plusDays(1), date.plusDays(2))) {
+            val summary = DailyDigestText.summary(repository.previewTasksOn(targetDate), targetDate)
+            assertEquals(listOf("整理报表"), summary.titles)
+            assertEquals(1, summary.count)
+        }
+    }
+
+    @Test
+    fun `明日预览只汇总真实下一条且重复预览不结算今天`() = runBlocking {
+        val time = LocalTime.of(19, 0)
+        val id = repository.create(
+            TaskDraft("整理报表", startDate = date, reminderTime = time, recurrence = TaskRecurrence.DAILY),
+        )
+        val tomorrow = date.plusDays(1)
+        suspend fun preview() = repository.previewTasksOn(tomorrow)
+        val initial = repository.allTasks()
+        val pendingPreview = preview()
+        assertEquals(listOf("整理报表"), DailyDigestText.summary(pendingPreview, tomorrow).titles)
+        val next = pendingPreview.single { it.status == TaskStatus.PENDING }
+        assertEquals(tomorrow, next.startDate)
+        assertEquals(
+            tomorrow.atTime(time).atZone(ZoneId.of("Asia/Shanghai")).toInstant(),
+            TaskReminderPolicy.triggerAt(next),
+        )
+        assertEquals(pendingPreview, preview())
+        assertEquals(initial, repository.allTasks())
+
+        repository.settle(id, TaskStatus.COMPLETED)
+        assertEquals(listOf("整理报表"), DailyDigestText.summary(preview(), tomorrow).titles)
+        repository.settleRecurringTasks(tomorrow)
+        assertEquals(listOf("整理报表"), DailyDigestText.summary(preview(), tomorrow).titles)
+        assertTrue(repository.delete(next.id))
+        for (day in listOf(tomorrow, tomorrow.plusDays(1))) {
+            assertEquals(0, DailyDigestText.summary(repository.previewTasksOn(day), day).count)
+        }
     }
 
     @Test
@@ -341,6 +490,8 @@ class TaskRepositoryTest {
                 categoryId = side.id,
                 startDate = date,
                 endDate = date.plusDays(2),
+                reminderDate = date.minusDays(1),
+                reminderTime = LocalTime.of(8, 15),
             ),
         )
         val original = repository.get(id)!!
@@ -351,7 +502,35 @@ class TaskRepositoryTest {
         assertEquals(side.id, task.categoryId)
         assertEquals(date, task.startDate)
         assertEquals(date.plusDays(2), task.endDate)
+        assertEquals(date.minusDays(1), task.reminderDate)
+        assertEquals(LocalTime.of(8, 15), task.reminderTime)
         assertEquals(original.sortOrder, task.sortOrder)
+    }
+
+    @Test
+    fun `提醒调度快照同时返回真实任务和删除标记`() = runBlocking {
+        val kept = repository.create(
+            TaskDraft(
+                title = "保留",
+                startDate = date,
+                endDate = date,
+                recurrence = TaskRecurrence.DAILY,
+            ),
+        )
+        val deleted = repository.create(
+            TaskDraft(
+                title = "删除",
+                startDate = date,
+                endDate = date,
+                recurrence = TaskRecurrence.DAILY,
+            ),
+        )
+        assertTrue(repository.delete(deleted))
+
+        val snapshot = repository.scheduleSnapshot()
+
+        assertEquals(listOf(kept), snapshot.tasks.map(Task::id))
+        assertEquals(setOf(deleted.lowercase()), snapshot.deletedTaskIds)
     }
 }
 
@@ -359,6 +538,7 @@ private class FakeTaskStore : TaskStore {
     val items = MutableStateFlow<List<TaskEntity>>(emptyList())
     val trash = MutableStateFlow<List<TrashedTaskEntity>>(emptyList())
     val categories = MutableStateFlow(TaskCategories.defaults)
+    private val deletedIds = mutableSetOf<String>()
 
     override fun observeAll(): Flow<List<TaskEntity>> = items
 
@@ -391,9 +571,18 @@ private class FakeTaskStore : TaskStore {
     override suspend fun deletePending(id: String, deletedAt: Long): Boolean {
         val task = getById(id) ?: return false
         if (task.status != TaskStatus.PENDING) return false
+        deletedIds += task.id.lowercase()
         trash.value = trash.value + TrashedTaskEntity(task, deletedAt)
         items.value = items.value.filterNot { it.id == id }
         return true
+    }
+
+    override suspend fun deletedTaskIds(): Set<String> = deletedIds.toSet()
+
+    override suspend fun applyRecurringSettlement(updated: List<TaskEntity>, created: List<TaskEntity>): Boolean {
+        updated.forEach { update(it) }
+        created.forEach { insert(it) }
+        return updated.isNotEmpty() || created.isNotEmpty()
     }
 
     override suspend fun getTrash(): List<TrashedTaskEntity> = trash.value

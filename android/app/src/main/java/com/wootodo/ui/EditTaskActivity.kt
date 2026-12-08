@@ -2,14 +2,15 @@ package com.wootodo.ui
 
 import android.app.DatePickerDialog
 import android.app.AlertDialog
-import android.app.TimePickerDialog
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.TimePicker
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -20,8 +21,8 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputLayout
 import com.wootodo.R
-import com.wootodo.WooTodoApplication
 import com.wootodo.data.TaskRepository
+import com.wootodo.data.TaskRepositoryProvider
 import com.wootodo.domain.CategoryInputResult
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskCategories
@@ -51,7 +52,9 @@ class EditTaskActivity : AppCompatActivity() {
     private lateinit var endDateSwitch: SwitchCompat
     private lateinit var endDateButton: Button
     private lateinit var reminderSwitch: SwitchCompat
-    private lateinit var reminderTimeButton: Button
+    private lateinit var reminderDateButton: Button
+    private lateinit var reminderTimePicker: TimePicker
+    private lateinit var reminderSummary: TextView
     private lateinit var reminderHint: TextView
     private lateinit var repeatDailySwitch: SwitchCompat
     private lateinit var saveButton: Button
@@ -61,7 +64,19 @@ class EditTaskActivity : AppCompatActivity() {
     private var startDate: LocalDate = TaskDateRules.today()
     private var endDateEnabled = false
     private var endDate: LocalDate = TaskDateRules.today()
-    private var reminderTime: LocalTime = LocalTime.of(9, 0)
+    /** 空表示跟随任务开始当天；没有任务日期时界面按今天显示。 */
+    private var reminderDate: LocalDate? = null
+    private var reminderTime: LocalTime
+        get() {
+            // 滚轮也支持键盘输入；保存、旋屏和返回检查都要读到尚未失焦的编辑值。
+            // TimePicker 自身通常不持焦点，必须清掉当前获得焦点的子 EditText。
+            reminderTimePicker.findFocus()?.clearFocus()
+            return pickerTime()
+        }
+        set(value) {
+            reminderTimePicker.hour = value.hour
+            reminderTimePicker.minute = value.minute
+        }
     private var repeatDaily = false
     private var editingTask: Task? = null
     private var isLoading = true
@@ -84,12 +99,16 @@ class EditTaskActivity : AppCompatActivity() {
         endDateSwitch = findViewById(R.id.end_date_switch)
         endDateButton = findViewById(R.id.end_date_button)
         reminderSwitch = findViewById(R.id.reminder_switch)
-        reminderTimeButton = findViewById(R.id.reminder_time_button)
+        reminderDateButton = findViewById(R.id.reminder_date_button)
+        reminderTimePicker = findViewById(R.id.reminder_time_picker)
+        reminderTimePicker.setIs24HourView(true)
+        reminderTime = LocalTime.of(9, 0)
+        reminderSummary = findViewById(R.id.reminder_summary)
         reminderHint = findViewById(R.id.reminder_hint)
         repeatDailySwitch = findViewById(R.id.repeat_daily_switch)
         saveButton = findViewById(R.id.save_button)
         deleteButton = findViewById(R.id.delete_button)
-        repository = (application as WooTodoApplication).taskRepository
+        repository = (application as TaskRepositoryProvider).taskRepository
 
         findViewById<View>(R.id.back_button).setOnClickListener { attemptClose() }
         onBackPressedDispatcher.addCallback(
@@ -110,29 +129,31 @@ class EditTaskActivity : AppCompatActivity() {
                 repeatDailySwitch.isChecked = false
                 endDateEnabled = false
                 endDateSwitch.isChecked = false
-                reminderSwitch.isChecked = false
             }
             updateDateButtons()
             updateReminderControls()
         }
         repeatDailySwitch.setOnCheckedChangeListener { _, checked ->
             repeatDaily = checked && dateRangeEnabled
+            updateReminderControls()
         }
         endDateSwitch.setOnCheckedChangeListener { _, checked ->
             endDateEnabled = checked && dateRangeEnabled
             if (endDateEnabled && endDate.isBefore(startDate)) endDate = startDate
             updateDateButtons()
+            updateReminderControls()
         }
         startDateButton.setOnClickListener { showDatePicker(isStart = true) }
         endDateButton.setOnClickListener { showDatePicker(isStart = false) }
-        reminderSwitch.setOnCheckedChangeListener { _, checked ->
-            // 闹钟提醒必须有任务日期；首次开启时自动补充今天的日期。
-            if (checked && !dateRangeEnabled) {
-                dateRangeSwitch.isChecked = true
-            }
+        reminderDateButton.setOnClickListener { showReminderDateDialog() }
+        reminderTimePicker.setOnTimeChangedListener { _, _, _ ->
+            if (!isLoading) updateReminderControls()
+        }
+        reminderSwitch.setOnCheckedChangeListener { _, _ ->
+            // reminderDate 为空表示跟随任务当天（无任务日期时显示今天），
+            // 不能在开启提醒时把它锁成显式今天，否则之后再选任务日期不会跟随。
             updateReminderControls()
         }
-        reminderTimeButton.setOnClickListener { showReminderTimePicker() }
         saveButton.setOnClickListener { saveTask() }
         deleteButton.setOnClickListener { confirmDelete() }
 
@@ -183,6 +204,7 @@ class EditTaskActivity : AppCompatActivity() {
         reminderTime = state?.getString(STATE_REMINDER_TIME)
             ?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
             ?: reminderTime
+        reminderDate = restoredReminderDate(state, fallback = null)
         reminderSwitch.isChecked = state?.getBoolean(STATE_REMINDER_ENABLED) ?: false
         repeatDaily = state?.getBoolean(STATE_REPEAT_DAILY) ?: false
         repeatDailySwitch.isChecked = repeatDaily
@@ -221,6 +243,7 @@ class EditTaskActivity : AppCompatActivity() {
             ?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
             ?: task.reminderTime
             ?: reminderTime
+        reminderDate = restoredReminderDate(state, fallback = task.reminderDate)
         reminderSwitch.isChecked = state?.getBoolean(STATE_REMINDER_ENABLED)
             ?: (task.reminderTime != null)
         repeatDaily = state?.getBoolean(STATE_REPEAT_DAILY)
@@ -245,7 +268,8 @@ class EditTaskActivity : AppCompatActivity() {
             endDateSwitch,
             endDateButton,
             reminderSwitch,
-            reminderTimeButton,
+            reminderDateButton,
+            reminderTimePicker,
             repeatDailySwitch,
         ).forEach { it.isEnabled = editable }
         saveButton.isVisible = editable
@@ -268,17 +292,216 @@ class EditTaskActivity : AppCompatActivity() {
         )
     }
 
+    private fun pickerTime(): LocalTime =
+        LocalTime.of(reminderTimePicker.hour, reminderTimePicker.minute)
+
+    private fun restoredReminderDate(state: Bundle?, fallback: LocalDate?): LocalDate? {
+        if (state == null || !state.containsKey(STATE_REMINDER_DATE)) return fallback
+        // key 存在但值为 null 表示用户明确选择“跟随任务当天”，不能回退到任务上的显式日期。
+        return state.getString(STATE_REMINDER_DATE)
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    }
+
+    private fun dailyInstanceEndDate(): LocalDate? =
+        ReminderDateRules.dailyInstanceEndDate(
+            dateRangeEnabled = dateRangeEnabled,
+            repeatDaily = repeatDaily,
+            startDate = startDate,
+            endDateEnabled = endDateEnabled,
+            endDate = endDate,
+        )
+
     private fun updateReminderControls() {
-        val checked = reminderSwitch.isChecked
-        reminderTimeButton.isVisible = checked
-        reminderHint.isVisible = checked
-        reminderTimeButton.isEnabled = dateRangeEnabled && checked
-        reminderTimeButton.text = if (checked && dateRangeEnabled) {
-            getString(R.string.task_reminder_time, reminderTime.toString())
-        } else {
-            getString(R.string.task_reminder_not_set)
+        val enabled = reminderSwitch.isChecked
+        listOf(reminderDateButton, reminderTimePicker, reminderSummary, reminderHint)
+            .forEach { it.isVisible = enabled }
+        if (!enabled) return
+
+        val today = TaskDateRules.today()
+        val taskDate = startDate.takeIf { dateRangeEnabled }
+        val view = ReminderDateRules.describe(reminderDate, taskDate, today)
+        val dateText = ReminderDateRules.formatDate(view.date, today)
+        val relationText = reminderRelationText(view)
+        // 这里读取底层值，不能走 reminderTime getter：输入过程中清焦点会收起键盘。
+        val timeText = pickerTime().toString()
+        val dailyEndText = dailyInstanceEndDate()
+            ?.takeIf { ReminderDateRules.isReminderAfterDailyEnd(reminderDate, it) }
+            ?.let { ReminderDateRules.formatDate(it, today) }
+
+        reminderDateButton.text = getString(
+            R.string.task_reminder_date_button_format,
+            dateText,
+            relationText,
+        )
+        reminderDateButton.contentDescription = getString(
+            R.string.task_reminder_date_accessibility,
+            dateText,
+            relationText,
+        )
+        val finished = editingTask != null && editingTask?.status != TaskStatus.PENDING
+        val summaryRes = when {
+            finished -> R.string.task_reminder_summary_history
+            view.date.isBefore(today) -> R.string.task_reminder_summary_past
+            else -> R.string.task_reminder_summary_format
+        }
+        reminderSummary.text = getString(summaryRes, dateText, timeText)
+        reminderHint.text = when {
+            finished -> getString(R.string.task_reminder_history_hint)
+            dailyEndText != null -> getString(
+                R.string.task_reminder_after_daily_end_hint,
+                dailyEndText,
+            )
+            taskDate == null -> getString(R.string.task_reminder_no_date_hint)
+            repeatDaily -> getString(R.string.task_reminder_repeat_hint)
+            else -> getString(R.string.task_reminder_hint)
         }
     }
+
+    private fun reminderRelationText(view: ReminderDateView): String = when (view.relation) {
+        ReminderDateRelation.TASK_DAY -> getString(R.string.task_reminder_relation_task_day)
+        ReminderDateRelation.TODAY -> getString(R.string.task_reminder_relation_today)
+        ReminderDateRelation.BEFORE_TASK -> getString(
+            R.string.task_reminder_relation_before,
+            -view.daysFromTask,
+        )
+        ReminderDateRelation.AFTER_TASK -> getString(
+            R.string.task_reminder_relation_after,
+            view.daysFromTask,
+        )
+        ReminderDateRelation.OTHER -> getString(R.string.task_reminder_relation_custom)
+    }
+
+    private fun showReminderDateDialog() {
+        val today = TaskDateRules.today()
+        val taskDate = startDate.takeIf { dateRangeEnabled }
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        fun add(label: String, action: () -> Unit) {
+            labels += label
+            actions += action
+        }
+
+        if (taskDate == null) {
+            add(
+                getString(
+                    R.string.task_reminder_date_today,
+                    ReminderDateRules.formatDate(today, today),
+                ),
+            ) { setReminderDate(today) }
+        } else {
+            add(
+                getString(
+                    R.string.task_reminder_date_task_day,
+                    ReminderDateRules.formatDate(taskDate, today),
+                ),
+            ) { setReminderDate(null) }
+            val oneDayBefore = ReminderDateRules.oneDayBefore(taskDate, today)
+            if (oneDayBefore != null) {
+                add(
+                    getString(
+                        R.string.task_reminder_date_one_day_before,
+                        ReminderDateRules.formatDate(oneDayBefore, today),
+                    ),
+                ) { setReminderDate(oneDayBefore) }
+                add(getString(R.string.task_reminder_date_days_before)) {
+                    showDaysBeforeDialog(taskDate)
+                }
+            }
+        }
+        add(getString(R.string.task_reminder_date_custom)) { showReminderCalendar() }
+
+        AlertDialog.Builder(this)
+            .setTitle(R.string.task_reminder_date_title)
+            .setItems(labels.toTypedArray()) { _, which -> actions[which].invoke() }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showDaysBeforeDialog(taskDate: LocalDate) {
+        val today = TaskDateRules.today()
+        val maxDays = ReminderDateRules.maximumDaysBefore(taskDate, today)
+        if (maxDays < 1) return
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = getString(R.string.task_reminder_days_before_hint)
+            setText("1")
+            setSelectAllOnFocus(true)
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.task_reminder_days_before_title)
+            .setMessage(getString(R.string.task_reminder_days_before_message, maxDays))
+            .setView(input)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.confirm, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val days = input.text.toString().trim().toIntOrNull()
+                if (days == null || days !in 1..maxDays) {
+                    input.error = getString(
+                        R.string.task_reminder_days_before_invalid,
+                        maxDays,
+                    )
+                    return@setOnClickListener
+                }
+                setReminderDate(taskDate.minusDays(days.toLong()))
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showReminderCalendar() {
+        val today = TaskDateRules.today()
+        val taskDate = startDate.takeIf { dateRangeEnabled }
+        val dailyEndDate = dailyInstanceEndDate()
+        val current = ReminderDateRules.effectiveDate(reminderDate, taskDate, today)
+        val initial = if (current.isBefore(today)) today else current
+        val dialog = DatePickerDialog(
+            this,
+            { _, year, month, day ->
+                val picked = LocalDate.of(year, month + 1, day)
+                when {
+                    picked.isBefore(today) -> Toast.makeText(
+                        this,
+                        R.string.task_reminder_date_in_past,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    dailyEndDate != null &&
+                        ReminderDateRules.isReminderAfterDailyEnd(picked, dailyEndDate) -> {
+                        // 仍保留用户的选择，让下面的提示和保存拦截明确说明原因。
+                        setReminderDate(picked)
+                        Toast.makeText(
+                            this,
+                            getString(
+                                R.string.task_reminder_date_after_daily_end,
+                                ReminderDateRules.formatDate(dailyEndDate, today),
+                            ),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    taskDate != null && picked == taskDate -> setReminderDate(null)
+                    else -> setReminderDate(picked)
+                }
+            },
+            initial.year,
+            initial.monthValue - 1,
+            initial.dayOfMonth,
+        )
+        dialog.datePicker.minDate =
+            today.atStartOfDay(TaskDateRules.zoneId).toInstant().toEpochMilli()
+        dialog.show()
+    }
+
+    private fun setReminderDate(date: LocalDate?) {
+        reminderDate = date
+        reminderSwitch.isChecked = true
+        updateReminderControls()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun showDatePicker(isStart: Boolean) {
         val current = if (isStart) startDate else endDate
@@ -293,24 +516,11 @@ class EditTaskActivity : AppCompatActivity() {
                     endDate = if (picked.isBefore(startDate)) startDate else picked
                 }
                 updateDateButtons()
+                updateReminderControls()
             },
             current.year,
             current.monthValue - 1,
             current.dayOfMonth,
-        ).show()
-    }
-
-    private fun showReminderTimePicker() {
-        TimePickerDialog(
-            this,
-            { _, hour, minute ->
-                reminderTime = LocalTime.of(hour, minute)
-                reminderSwitch.isChecked = true
-                updateReminderControls()
-            },
-            reminderTime.hour,
-            reminderTime.minute,
-            true,
         ).show()
     }
 
@@ -323,6 +533,39 @@ class EditTaskActivity : AppCompatActivity() {
         }
         if (dateRangeEnabled && endDateEnabled && startDate.isAfter(endDate)) {
             Toast.makeText(this, R.string.date_range_invalid, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val reminderEnabled = reminderSwitch.isChecked
+        val today = TaskDateRules.today()
+        if (
+            reminderEnabled &&
+            ReminderDateRules.isNewPastExplicitDate(
+                reminderDate = reminderDate,
+                existingReminderDate = editingTask?.reminderDate,
+                today = today,
+            )
+        ) {
+            Toast.makeText(this, R.string.task_reminder_date_in_past, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dailyEndDate = dailyInstanceEndDate()
+        if (
+            dailyEndDate != null &&
+            ReminderDateRules.isNewReminderAfterDailyEnd(
+                reminderEnabled = reminderEnabled,
+                reminderDate = reminderDate,
+                existingReminderDate = editingTask?.reminderDate,
+                dailyInstanceEndDate = dailyEndDate,
+            )
+        ) {
+            Toast.makeText(
+                this,
+                getString(
+                    R.string.task_reminder_date_after_daily_end,
+                    ReminderDateRules.formatDate(dailyEndDate, today),
+                ),
+                Toast.LENGTH_LONG,
+            ).show()
             return
         }
         saveButton.isEnabled = false
@@ -351,14 +594,19 @@ class EditTaskActivity : AppCompatActivity() {
             }
             categories = repository.allCategories()
             setupCategoryInput()
+            val taskDate = startDate.takeIf { dateRangeEnabled }
             val draft = TaskDraft(
                 title = title,
                 categoryId = category.id,
-                startDate = startDate.takeIf { dateRangeEnabled },
+                startDate = taskDate,
                 endDate = endDate.takeIf { dateRangeEnabled && endDateEnabled },
-                reminderTime = reminderTime.takeIf {
-                    dateRangeEnabled && reminderSwitch.isChecked
-                },
+                reminderDate = ReminderDateRules.dateForSave(
+                    reminderEnabled = reminderEnabled,
+                    reminderDate = reminderDate,
+                    taskDate = taskDate,
+                    today = today,
+                ),
+                reminderTime = reminderTime.takeIf { reminderEnabled },
                 recurrence = if (dateRangeEnabled && repeatDaily) {
                     com.wootodo.domain.TaskRecurrence.DAILY
                 } else {
@@ -374,7 +622,7 @@ class EditTaskActivity : AppCompatActivity() {
             if (saved) {
                 TodayWidgetUpdater.updateAllAsync(applicationContext)
                 ReminderScheduler.schedule(applicationContext)
-                (application as WooTodoApplication).notifyLocalMutation()
+                (application as TaskRepositoryProvider).notifyLocalMutation()
                 finish()
             } else {
                 saveButton.isEnabled = true
@@ -402,7 +650,7 @@ class EditTaskActivity : AppCompatActivity() {
                 )
             }
             setupCategoryInput()
-            (application as WooTodoApplication).notifyLocalMutation()
+            (application as TaskRepositoryProvider).notifyLocalMutation()
             TodayWidgetUpdater.updateAllAsync(applicationContext)
         }
     }
@@ -423,7 +671,7 @@ class EditTaskActivity : AppCompatActivity() {
         lifecycleScope.launch {
             if (repository.delete(taskId)) {
                 TodayWidgetUpdater.updateAllAsync(applicationContext)
-                (application as WooTodoApplication).notifyLocalMutation()
+                (application as TaskRepositoryProvider).notifyLocalMutation()
                 finish()
             } else {
                 deleteButton.isEnabled = true
@@ -458,6 +706,7 @@ class EditTaskActivity : AppCompatActivity() {
         endDateEnabled,
         endDate,
         reminderSwitch.isChecked,
+        reminderDate,
         reminderTime,
         repeatDaily,
     ).joinToString("|")
@@ -470,6 +719,7 @@ class EditTaskActivity : AppCompatActivity() {
         outState.putBoolean(STATE_END_DATE_ENABLED, endDateEnabled)
         outState.putString(STATE_END_DATE, endDate.toString())
         outState.putBoolean(STATE_REMINDER_ENABLED, reminderSwitch.isChecked)
+        outState.putString(STATE_REMINDER_DATE, reminderDate?.toString())
         outState.putString(STATE_REMINDER_TIME, reminderTime.toString())
         outState.putBoolean(STATE_REPEAT_DAILY, repeatDaily)
         super.onSaveInstanceState(outState)
@@ -484,6 +734,7 @@ class EditTaskActivity : AppCompatActivity() {
         const val STATE_END_DATE_ENABLED = "editor_end_date_enabled"
         const val STATE_END_DATE = "editor_end_date"
         const val STATE_REMINDER_ENABLED = "editor_reminder_enabled"
+        const val STATE_REMINDER_DATE = "editor_reminder_date"
         const val STATE_REMINDER_TIME = "editor_reminder_time"
         const val STATE_REPEAT_DAILY = "editor_repeat_daily"
         val dateFormatter: DateTimeFormatter =

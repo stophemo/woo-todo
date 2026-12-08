@@ -47,6 +47,49 @@ struct TaskWirePayloadTests {
         }
     }
 
+    @Test("无任务日期可携带显式提醒日期并往返")
+    func reminderDateWithoutTaskDatesRoundTrips() throws {
+        let payload = try WireTaskPayload(
+            id: "550e8400-e29b-41d4-a716-446655440010",
+            seriesId: "550e8400-e29b-41d4-a716-446655440010",
+            title: "闲时提醒",
+            timeType: .someday,
+            periodStart: nil,
+            timezone: "Asia/Shanghai",
+            questLine: "main",
+            state: .pending,
+            recurrence: .once,
+            sortOrder: 0,
+            createdAt: 1,
+            updatedAt: 1,
+            reminderTime: "09:00",
+            reminderDate: "2026-08-01",
+            settledAt: nil
+        )
+        #expect(payload.reminderDate == "2026-08-01")
+        let entity = WireTaskEntity.task(payload)
+        #expect(try TaskPayloadCodec.decode(TaskPayloadCodec.encode(entity)) == entity)
+
+        #expect(throws: (any Error).self) {
+            try WireTaskPayload(
+                id: payload.id,
+                seriesId: payload.seriesId,
+                title: payload.title,
+                timeType: .someday,
+                periodStart: nil,
+                timezone: "Asia/Shanghai",
+                questLine: "main",
+                state: .pending,
+                recurrence: .once,
+                sortOrder: 0,
+                createdAt: 1,
+                updatedAt: 1,
+                reminderDate: "2026-08-01",
+                settledAt: nil
+            )
+        }
+    }
+
     @Test("payload 可使用 vault key 与同步 AAD 加密往返")
     func encryptedRoundTrip() throws {
         let payloads = try JSONDecoder().decode(

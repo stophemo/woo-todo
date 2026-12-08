@@ -35,6 +35,7 @@ object LegacyTaskDateMigration {
         categoryId = task.categoryId,
         startDate = task.startDate,
         endDate = null,
+        reminderDate = task.reminderDate,
         reminderTime = task.reminderTime,
         sortOrder = task.sortOrder,
         recurrence = task.recurrence,

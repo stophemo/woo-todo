@@ -21,6 +21,7 @@ final class TaskNotificationScheduler {
 
     func synchronize(
         _ tasks: [TodoTask],
+        deletedTaskIDs: Set<UUID>,
         digest: DailyDigestConfiguration,
         now: Date = Date()
     ) {
@@ -29,11 +30,12 @@ final class TaskNotificationScheduler {
         schedulingTask?.cancel()
         schedulingTask = Task { [weak self, center] in
             guard let self else { return }
-            let candidates = tasks.compactMap { task -> (TodoTask, Date)? in
-                guard let fireDate = TaskReminderSchedulePolicy.fireDate(for: task),
-                      fireDate > now else { return nil }
-                return (task, fireDate)
-            }
+            // 当前任务 + 未来有限窗口的重复任务投影；不创建任务，只生成通知计划。
+            let candidates = TaskReminderSchedulePolicy.candidates(
+                tasks: tasks,
+                now: now,
+                deletedTaskIDs: deletedTaskIDs
+            )
             let digestFireDate = digest.enabled
                 ? Self.nextDigestFireDate(for: digest.time, after: now)
                 : nil
@@ -58,8 +60,10 @@ final class TaskNotificationScheduler {
             center.removePendingNotificationRequests(withIdentifiers: managed)
             guard authorized, !Task.isCancelled, self.generation == generation else { return }
 
-            for (task, fireDate) in candidates {
+            for candidate in candidates {
                 guard !Task.isCancelled, self.generation == generation else { return }
+                let task = candidate.task
+                let fireDate = candidate.fireDate
                 let content = UNMutableNotificationContent()
                 content.title = "待办提醒"
                 content.body = task.title
@@ -95,7 +99,11 @@ final class TaskNotificationScheduler {
             guard let digestFireDate,
                   !Task.isCancelled,
                   self.generation == generation else { return }
-            let message = DailyDigestBuilder.message(tasks: tasks, on: digestFireDate)
+            let message = DailyDigestBuilder.message(
+                tasks: tasks,
+                on: digestFireDate,
+                deletedTaskIDs: deletedTaskIDs
+            )
             let content = UNMutableNotificationContent()
             content.title = message.title
             content.body = message.body

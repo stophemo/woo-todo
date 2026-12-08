@@ -181,6 +181,7 @@ public enum TaskValidationError: LocalizedError, Equatable {
     case invalidCategory
     case categoryLimitReached(limit: Int)
     case invalidReminderTime
+    case invalidReminderDate
     case invalidState
     case invalidRecurrence
 
@@ -192,7 +193,8 @@ public enum TaskValidationError: LocalizedError, Equatable {
         case .invalidCategory: "标签无效：名称需为 1–12 个字符，标识需为 1–32 位小写字母、数字、下划线或连字符"
         case let .categoryLimitReached(limit):
             "最多只能有 \(limit) 个标签，请先删除或合并一个已有标签"
-        case .invalidReminderTime: "提醒时间必须是 00:00 到 23:59，且任务需要有任务日期"
+        case .invalidReminderTime: "提醒时间必须是 00:00 到 23:59，且需要任务日期或提醒日期"
+        case .invalidReminderDate: "提醒日期必须是有效日期，且必须同时设置提醒时间"
         case .invalidState: "任务状态与结算时间组合无效"
         case .invalidRecurrence: "每天重复的任务必须设置任务日期"
         }
@@ -255,6 +257,8 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
     public let createdAt: Date
     public var updatedAt: Date
     public var reminderTime: TaskReminderTime?
+    /// 显式提醒日期；为 nil 时按任务日期提醒。只有设置提醒时间时才允许存在。
+    public var reminderDate: Date?
     public var completedAt: Date?
     public var recurrence: TaskRecurrence
 
@@ -270,6 +274,7 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         createdAt: Date = Date(),
         updatedAt: Date? = nil,
         reminderTime: TaskReminderTime? = nil,
+        reminderDate: Date? = nil,
         completedAt: Date? = nil,
         recurrence: TaskRecurrence = .once
     ) throws {
@@ -287,10 +292,14 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         let calendar = Self.protocolCalendar
         let normalizedStart = startDate.map { calendar.startOfDay(for: $0) }
         let normalizedEnd = endDate.map { calendar.startOfDay(for: $0) } ?? normalizedStart
+        let normalizedReminderDate = reminderDate.map { calendar.startOfDay(for: $0) }
         if let start = normalizedStart, let end = normalizedEnd, start > end {
             throw TaskValidationError.invalidDates
         }
-        if reminderTime != nil, normalizedStart == nil {
+        if normalizedReminderDate != nil, reminderTime == nil {
+            throw TaskValidationError.invalidReminderDate
+        }
+        if reminderTime != nil, normalizedStart == nil, normalizedReminderDate == nil {
             throw TaskValidationError.invalidReminderTime
         }
         if recurrence == .daily, normalizedStart == nil {
@@ -312,7 +321,10 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         self.sortIndex = sortIndex
         self.createdAt = createdAt
         self.updatedAt = updatedAt ?? createdAt
-        self.reminderTime = normalizedStart == nil ? nil : reminderTime
+        self.reminderTime = normalizedStart == nil && normalizedReminderDate == nil
+            ? nil
+            : reminderTime
+        self.reminderDate = self.reminderTime == nil ? nil : normalizedReminderDate
         self.completedAt = completedAt
         self.recurrence = recurrence
     }

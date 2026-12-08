@@ -9,6 +9,7 @@ import com.wootodo.data.TaskDatabase
 import com.wootodo.data.TaskEntity
 import com.wootodo.domain.TaskStatus
 import java.time.LocalDate
+import java.time.LocalTime
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,6 +54,40 @@ class SQLiteBackupDatabaseInstrumentedTest {
         assertEquals(original.settledAt, payload.settledAt)
         assertEquals(original.createdAt, payload.createdAt)
         assertEquals(original.updatedAt, payload.updatedAt)
+    }
+
+    @Test
+    fun `备份快照与恢复保留无日期任务的显式提醒`() = runBlocking {
+        val reminderDate = LocalDate.of(2026, 7, 22)
+        val task = taskEntity("task-backup-reminder", TaskStatus.PENDING, null).copy(
+            startDate = null,
+            endDate = null,
+            reminderDate = reminderDate,
+            reminderTime = LocalTime.of(9, 30),
+        )
+        SQLiteTaskStore(database).insert(task)
+
+        val backupDatabase = SQLiteBackupDatabase(database)
+        val snapshot = backupDatabase.readTaskSnapshot()
+        val payload = snapshot.tasks.single() as TaskInstancePayload
+        assertEquals("2026-07-22", payload.reminderDate)
+        assertEquals("09:30", payload.reminderTime)
+        assertEquals(WireTimeType.SOMEDAY, payload.timeType)
+
+        database.writableDatabase.delete("tasks", null, null)
+        BackupRestoreCoordinator(backupDatabase, MemoryCredentialsStore())
+            .restore(
+                BackupSnapshot(
+                    exportedAt = 20_000,
+                    tasks = snapshot.tasks,
+                    syncCredentials = null,
+                ),
+            )
+
+        val restored = requireNotNull(SQLiteTaskStore(database).getById(task.id))
+        assertEquals(reminderDate, restored.reminderDate)
+        assertEquals(LocalTime.of(9, 30), restored.reminderTime)
+        assertEquals(null, restored.startDate)
     }
 
     @Test

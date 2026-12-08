@@ -13,9 +13,19 @@ import com.wootodo.domain.TaskStatus
 import com.wootodo.domain.TrashedTask
 import java.time.Clock
 import java.time.LocalDate
+import java.time.LocalTime
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+
+/**
+ * 提醒调度的一次性快照。tombstone 与任务来自同一仓储，
+ * 调度器据此避免为已删除的序列继续投影。
+ */
+data class TaskScheduleSnapshot(
+    val tasks: List<Task>,
+    val deletedTaskIds: Set<String>,
+)
 
 class TaskRepository(
     private val store: TaskStore,
@@ -30,6 +40,16 @@ class TaskRepository(
     suspend fun allTasks(): List<Task> =
         store.getAll().map(TaskEntity::toDomain).sortedWith(ordering)
 
+    /** 调度和通知解析共用的快照；先读 tombstone，再过滤已删除任务。 */
+    suspend fun scheduleSnapshot(): TaskScheduleSnapshot {
+        val deletedTaskIds = store.deletedTaskIds().mapTo(mutableSetOf()) { it.lowercase() }
+        val tasks = store.getAll()
+            .map(TaskEntity::toDomain)
+            .filterNot { it.id.lowercase() in deletedTaskIds }
+            .sortedWith(ordering)
+        return TaskScheduleSnapshot(tasks, deletedTaskIds)
+    }
+
     fun observeCategories(): Flow<List<TaskCategory>> = store.observeCategories().map { categories ->
         if (categories.isEmpty()) TaskCategories.defaults else categories
     }
@@ -42,6 +62,11 @@ class TaskRepository(
     suspend fun create(draft: TaskDraft): String {
         val title = validateTitle(draft.title)
         val (start, end) = validateDates(draft.startDate, draft.endDate)
+        val (reminderDate, reminderTime) = validateReminder(
+            start = start,
+            reminderDate = draft.reminderDate,
+            reminderTime = draft.reminderTime,
+        )
         require(draft.recurrence != TaskRecurrence.DAILY || start != null) {
             "每天重复的任务必须设置任务日期"
         }
@@ -63,7 +88,8 @@ class TaskRepository(
                 createdAt = now,
                 updatedAt = now,
                 settledAt = null,
-                reminderTime = draft.reminderTime.takeIf { start != null },
+                reminderDate = reminderDate,
+                reminderTime = reminderTime,
                 recurrence = draft.recurrence,
             ),
         )
@@ -75,6 +101,11 @@ class TaskRepository(
         if (current.status != TaskStatus.PENDING) return false
         val title = validateTitle(draft.title)
         val (start, end) = validateDates(draft.startDate, draft.endDate)
+        val (reminderDate, reminderTime) = validateReminder(
+            start = start,
+            reminderDate = draft.reminderDate,
+            reminderTime = draft.reminderTime,
+        )
         require(draft.recurrence != TaskRecurrence.DAILY || start != null) {
             "每天重复的任务必须设置任务日期"
         }
@@ -85,12 +116,21 @@ class TaskRepository(
                 categoryId = categoryId,
                 startDate = start,
                 endDate = end,
-                reminderTime = draft.reminderTime.takeIf { start != null },
+                reminderDate = reminderDate,
+                reminderTime = reminderTime,
                 sortOrder = draft.sortOrder ?: current.sortOrder,
                 updatedAt = clock.millis(),
                 recurrence = draft.recurrence,
             ),
         )
+    }
+
+    /** 按实际结算规则预览指定日期的任务，不提前修改今天的状态或写入同步记录。 */
+    suspend fun previewTasksOn(date: LocalDate): List<Task> {
+        val tasks = store.getAll()
+        val settlement = RecurringTaskSettler.settle(tasks, date, clock.millis(), store.deletedTaskIds())
+        val updates = settlement.updatedTasks.associateBy(TaskEntity::id)
+        return (tasks.map { updates[it.id] ?: it } + settlement.createdTasks).map(TaskEntity::toDomain)
     }
 
     /** 结算每天重复任务：过期未完成的上一条记为放弃，并逐日补齐到今天。 */
@@ -259,6 +299,20 @@ class TaskRepository(
             require(!start.isAfter(end)) { "任务日期不能晚于结束日期" }
         }
         return start to (end ?: start)
+    }
+
+    private fun validateReminder(
+        start: LocalDate?,
+        reminderDate: LocalDate?,
+        reminderTime: LocalTime?,
+    ): Pair<LocalDate?, LocalTime?> {
+        require(reminderDate == null || reminderTime != null) {
+            "设置提醒日期时必须同时设置提醒时间"
+        }
+        require(start != null || reminderTime == null || reminderDate != null) {
+            "无任务日期的一次性任务必须设置显式提醒日期"
+        }
+        return reminderDate to reminderTime
     }
 
     private val ordering: Comparator<Task> = compareBy<Task> { statusRank(it.status) }

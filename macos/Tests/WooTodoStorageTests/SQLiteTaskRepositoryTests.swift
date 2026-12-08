@@ -11,7 +11,7 @@ struct SQLiteTaskRepositoryTests {
         let repository = try SQLiteTaskRepository(path: ":memory:")
         let now = date("2026-11-20T12:00:00+08:00")
         let task = try TodoTask(
-            title: "铲屎",
+            title: "检查库存",
             categoryID: TaskCategory.inboxID,
             startDate: date("2026-11-20"),
             endDate: date("2026-11-20"),
@@ -162,6 +162,63 @@ struct SQLiteTaskRepositoryTests {
         #expect(restored.status == .pending)
         // 原任务 ID 仍保持墓碑终态，恢复使用的是新 ID。
         #expect(try repository.deletedTaskIDs() == [task.id])
+    }
+
+    @Test("提醒日期在仓储、删除快照与恢复后保留")
+    func reminderDateSurvivesTrashAndRestore() throws {
+        let repository = try SQLiteTaskRepository(path: ":memory:")
+        let reminderDate = date("2026-07-14")
+        let task = try TodoTask(
+            title: "无日期提醒",
+            categoryID: TaskCategory.inboxID,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 30),
+            reminderDate: reminderDate
+        )
+        try repository.save(task)
+
+        let fetched = try #require(try repository.fetchAll().first)
+        #expect(fetched.startDate == nil)
+        #expect(fetched.reminderDate == reminderDate)
+
+        try repository.delete(id: task.id)
+        #expect(try repository.fetchTrash().first?.task.reminderDate == reminderDate)
+
+        let restoredID = try #require(
+            try repository.restoreTrash(id: task.id, at: date("2026-07-16T09:00:00+08:00"))
+        )
+        let restored = try #require(
+            try repository.fetchAll().first(where: { $0.id == restoredID })
+        )
+        #expect(restored.startDate == nil)
+        #expect(restored.reminderDate == reminderDate)
+    }
+
+    @Test("从缺少提醒日期列的旧数据库升级会补列并保留任务")
+    func reminderDateColumnIsMigrated() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("woo-todo-reminder-date-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = root.appendingPathComponent("tasks.sqlite")
+
+        do {
+            let repository = try SQLiteTaskRepository(databaseURL: databaseURL)
+            try repository.save(TodoTask(title: "升级保留", categoryID: TaskCategory.inboxID))
+            try repository.downgradeReminderDateSchemaForTesting()
+        }
+
+        let reopened = try SQLiteTaskRepository(databaseURL: databaseURL)
+        #expect(try reopened.schemaVersion() == 12)
+        #expect(try reopened.fetchAll().map(\.title) == ["升级保留"])
+
+        let reminderTask = try TodoTask(
+            title: "迁移后提醒",
+            categoryID: TaskCategory.inboxID,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: date("2026-08-01")
+        )
+        try reopened.save(reminderTask)
+        #expect(try reopened.fetchAll().contains { $0.reminderDate == date("2026-08-01") })
     }
 
     @Test("删除与恢复都是幂等的")
@@ -384,7 +441,7 @@ struct SQLiteTaskRepositoryTests {
 
         do {
             let repository = try SQLiteTaskRepository(databaseURL: databaseURL)
-            #expect(try repository.schemaVersion() == 11)
+            #expect(try repository.schemaVersion() == 12)
             try repository.save(TodoTask(
                 title: "升级保留任务",
                 categoryID: TaskCategory.inboxID
@@ -396,7 +453,7 @@ struct SQLiteTaskRepositoryTests {
 
         let reopened = try SQLiteTaskRepository(databaseURL: databaseURL)
         #expect(try reopened.tableExists("sync_webdav_applied_operations"))
-        #expect(try reopened.schemaVersion() == 11)
+        #expect(try reopened.schemaVersion() == 12)
         #expect(try reopened.fetchAll().map(\.title) == ["升级保留任务"])
     }
 

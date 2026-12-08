@@ -211,7 +211,7 @@ private fun readState(sqlite: SQLiteDatabase): BackupDatabaseState = sqlite.rawQ
     )
 }
 
-private fun TaskEntity.toContentValues(): ContentValues = ContentValues(14).apply {
+private fun TaskEntity.toContentValues(): ContentValues = ContentValues(15).apply {
     put("id", id)
     put("series_id", seriesId)
     put("title", title)
@@ -224,11 +224,8 @@ private fun TaskEntity.toContentValues(): ContentValues = ContentValues(14).appl
     put("created_at", createdAt)
     put("updated_at", updatedAt)
     if (settledAt == null) putNull("settled_at") else put("settled_at", settledAt)
-    if (reminderTime == null || startDate == null) {
-        putNull("reminder_time")
-    } else {
-        put("reminder_time", reminderTime.toString())
-    }
+    if (reminderTime == null) putNull("reminder_time") else put("reminder_time", reminderTime.toString())
+    if (reminderDate == null) putNull("reminder_date") else put("reminder_date", reminderDate.toString())
     if (endDate == null) putNull("deadline_date") else put("deadline_date", endDate.toString())
 }
 
@@ -254,6 +251,9 @@ private fun Cursor.toTaskEntity(): TaskEntity {
         else -> maxOf(defaultEnd, deadline)
     }
     val effectiveStart = if (start == null && end != null) end else start
+    val parsedReminderDate = getColumnIndexOrThrow("reminder_date").let { index ->
+        if (isNull(index)) null else LocalDate.parse(getString(index))
+    }
     return TaskEntity(
         id = getString(getColumnIndexOrThrow("id")),
         seriesId = getString(getColumnIndexOrThrow("series_id")),
@@ -268,8 +268,13 @@ private fun Cursor.toTaskEntity(): TaskEntity {
         settledAt = getColumnIndexOrThrow("settled_at").let { index ->
             if (isNull(index)) null else getLong(index)
         },
+        reminderDate = parsedReminderDate,
         reminderTime = getColumnIndexOrThrow("reminder_time").let { index ->
-            if (isNull(index) || effectiveStart == null) null else LocalTime.parse(getString(index))
+            if (isNull(index) || (effectiveStart == null && parsedReminderDate == null)) {
+                null
+            } else {
+                LocalTime.parse(getString(index))
+            }
         },
         recurrence = TaskRecurrence.fromRaw(getString(getColumnIndexOrThrow("recurrence"))),
     )

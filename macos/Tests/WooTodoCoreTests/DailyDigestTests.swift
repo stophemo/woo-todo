@@ -42,7 +42,7 @@ struct DailyDigestTests {
     func includesDailyRecurringSeries() throws {
         let today = date("2026-11-22")
         let task = try TodoTask(
-            title: "铲屎",
+            title: "检查库存",
             categoryID: "main",
             startDate: today,
             recurrence: .daily
@@ -50,7 +50,81 @@ struct DailyDigestTests {
 
         let message = DailyDigestBuilder.message(tasks: [task], on: today)
 
-        #expect(message.body == "明天有 1 项：铲屎")
+        #expect(message.body == "明天有 1 项：检查库存")
+    }
+
+    @Test("长日期每日任务已完成时不会进入晚间汇总")
+    func excludesCompletedLongRunningDailyTask() throws {
+        let today = date("2026-11-22")
+        let task = try TodoTask(
+            title: "旧项目",
+            categoryID: "main",
+            status: .completed,
+            startDate: date("2026-11-01"),
+            endDate: date("2026-11-30"),
+            completedAt: date("2026-11-01"),
+            recurrence: .daily
+        )
+
+        let message = DailyDigestBuilder.message(tasks: [task], on: today)
+
+        #expect(message.body == "明天暂时没有安排任务。")
+    }
+
+    @Test("已删除的每日序列不会在晚间汇总中复活")
+    func excludesDeletedDailyOccurrence() throws {
+        let today = date("2026-11-22")
+        let task = try TodoTask(
+            title: "检查库存",
+            categoryID: "main",
+            startDate: today,
+            recurrence: .daily
+        )
+        let deletedID = RecurringTaskSettler.occurrenceID(
+            seriesID: task.seriesID,
+            startDate: date("2026-11-23")
+        )
+
+        let message = DailyDigestBuilder.message(
+            tasks: [task],
+            on: today,
+            deletedTaskIDs: [deletedID]
+        )
+
+        #expect(message.body == "明天暂时没有安排任务。")
+    }
+
+    @Test("已删除的明日任务不会出现在晚间汇总")
+    func excludesTombstonedTomorrowTask() throws {
+        let today = date("2026-11-22")
+        let task = try TodoTask(
+            title: "已删除",
+            categoryID: "main",
+            startDate: date("2026-11-23")
+        )
+
+        let message = DailyDigestBuilder.message(
+            tasks: [task],
+            on: today,
+            deletedTaskIDs: [task.id]
+        )
+
+        #expect(message.body == "明天暂时没有安排任务。")
+    }
+
+    @Test("补结算后每日序列只展示一条明日待办")
+    func projectsSinglePendingDailyOccurrence() throws {
+        let today = date("2026-11-22")
+        let task = try TodoTask(
+            title: "检查库存",
+            categoryID: "main",
+            startDate: date("2026-11-20"),
+            recurrence: .daily
+        )
+
+        let message = DailyDigestBuilder.message(tasks: [task], on: today)
+
+        #expect(message.body == "明天有 1 项：检查库存")
     }
 
     @Test("明天没有任务时给出空闲提示")

@@ -522,6 +522,7 @@ struct MainWindowView: View {
                 startDate: input.startDate,
                 endDate: input.endDate,
                 reminderTime: input.reminderTime,
+                reminderDate: input.reminderDate,
                 recurrence: input.recurrence
             )
         case let .edit(task):
@@ -532,6 +533,7 @@ struct MainWindowView: View {
                 startDate: input.startDate,
                 endDate: input.endDate,
                 reminderTime: input.reminderTime,
+                reminderDate: input.reminderDate,
                 recurrence: input.recurrence
             )
         }

@@ -126,6 +126,131 @@ struct MCPServerTests {
         #expect(repository.categories.contains { $0.name == "工作" })
     }
 
+    @Test("add_task 支持无任务日期的显式提醒")
+    func addTaskWithReminderDateOnly() async throws {
+        let repository = MCPTestRepository()
+        let store = TodayStore(repository: repository)
+        let handler = makeHandler(store: store, repository: repository)
+        let added = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "闲时提醒",
+                "reminderDate": "2026-11-20",
+                "reminderTime": "09:30",
+            ],
+            handler: handler
+        )
+        let addedTask = try task(in: added)
+        let id = try #require(addedTask["id"] as? String)
+        #expect(addedTask["startDate"] is NSNull)
+        #expect(addedTask["reminderDate"] as? String == "2026-11-20")
+        #expect(addedTask["reminderTime"] as? String == "09:30")
+
+        let edited = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "title": "只改标题"],
+            handler: handler
+        )
+        let editedTask = try task(in: edited)
+        #expect(editedTask["title"] as? String == "只改标题")
+        #expect(editedTask["startDate"] is NSNull)
+        #expect(editedTask["reminderDate"] as? String == "2026-11-20")
+        #expect(editedTask["reminderTime"] as? String == "09:30")
+    }
+
+    @Test("update_task 清除 reminderTime 时同步清除 reminderDate")
+    func updateTaskClearsReminderPair() async throws {
+        let repository = MCPTestRepository()
+        let handler = makeHandler(repository: repository, now: { testNow })
+        let added = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "闲时提醒",
+                "reminderDate": "2026-11-20",
+                "reminderTime": "09:30",
+            ],
+            handler: handler
+        )
+        let id = try #require(try task(in: added)["id"] as? String)
+
+        for value in [NSNull(), ""] as [Any] {
+            let cleared = try await callTool(
+                "update_task",
+                arguments: ["taskId": id, "reminderTime": value],
+                handler: handler
+            )
+            #expect(!cleared.isError)
+            let clearedTask = try task(in: cleared)
+            #expect(clearedTask["reminderTime"] is NSNull)
+            #expect(clearedTask["reminderDate"] is NSNull)
+            let stored = try #require(repository.tasks.first)
+            #expect(stored.reminderTime == nil)
+            #expect(stored.reminderDate == nil)
+
+            // 重新设置，覆盖 null 与空串两种清除方式。
+            let restored = try await callTool(
+                "update_task",
+                arguments: [
+                    "taskId": id,
+                    "reminderDate": "2026-11-20",
+                    "reminderTime": "09:30",
+                ],
+                handler: handler
+            )
+            #expect(!restored.isError)
+        }
+    }
+
+    @Test("update_task 无日期任务不能单独设置提醒时间")
+    func updateTaskRejectsReminderTimeWithoutDate() async throws {
+        let repository = MCPTestRepository()
+        let handler = makeHandler(repository: repository, now: { testNow })
+        let added = try await callTool(
+            "add_task",
+            arguments: ["title": "无日期任务"],
+            handler: handler
+        )
+        let id = try #require(try task(in: added)["id"] as? String)
+
+        let rejected = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "reminderTime": "09:30"],
+            handler: handler
+        )
+        #expect(rejected.isError)
+        #expect(rejected.text.contains("需要同时设置任务日期或 reminderDate"))
+        #expect(repository.tasks.first?.reminderTime == nil)
+
+        // 空串表示清除，不应因为缺少日期而报错。
+        let cleared = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "reminderTime": ""],
+            handler: handler
+        )
+        #expect(!cleared.isError)
+    }
+
+    @Test("update_task 设置 reminderDate 时必须同时提供 reminderTime")
+    func updateTaskRejectsReminderDateWithoutTime() async throws {
+        let repository = MCPTestRepository()
+        let handler = makeHandler(repository: repository, now: { testNow })
+        let added = try await callTool(
+            "add_task",
+            arguments: ["title": "无日期任务"],
+            handler: handler
+        )
+        let id = try #require(try task(in: added)["id"] as? String)
+
+        let rejected = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "reminderDate": "2026-11-20"],
+            handler: handler
+        )
+        #expect(rejected.isError)
+        #expect(rejected.text.contains("需要同时设置 reminderTime"))
+        #expect(repository.tasks.first?.reminderDate == nil)
+    }
+
     @Test("add_task 可只设置任务日期")
     func addTaskWithSingleDate() async throws {
         let repository = MCPTestRepository()
@@ -179,7 +304,7 @@ struct MCPServerTests {
         let added = try await callTool(
             "add_task",
             arguments: [
-                "title": "铲屎",
+                "title": "检查库存",
                 "startDate": "2026-11-20",
                 "endDate": "2026-11-20",
                 "recurrence": "daily",

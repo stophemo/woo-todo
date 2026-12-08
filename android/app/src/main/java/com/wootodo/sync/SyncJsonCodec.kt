@@ -578,6 +578,7 @@ object SyncJsonCodec {
             .put("updatedAt", task.updatedAt)
             .put("settledAt", task.settledAt ?: JSONObject.NULL)
             .apply { task.reminderTime?.let { put("reminderTime", it) } }
+            .apply { task.reminderDate?.let { put("reminderDate", it) } }
     }
 
     private fun decodeTask(value: JSONObject): TaskInstancePayload {
@@ -587,7 +588,7 @@ object SyncJsonCodec {
                 "periodStart", "timezone", "questLine", "state", "recurrence", "sortOrder",
                 "createdAt", "updatedAt", "settledAt",
             ),
-            setOf("reminderTime", "deadlineDate"),
+            setOf("reminderTime", "reminderDate", "deadlineDate"),
         )
         return TaskInstancePayload(
             protocolVersion = value.nonNegativeInt("protocolVersion"),
@@ -607,6 +608,7 @@ object SyncJsonCodec {
             updatedAt = value.nonNegativeLong("updatedAt"),
             settledAt = value.nullableNonNegativeLong("settledAt"),
             reminderTime = value.nullableString("reminderTime"),
+            reminderDate = value.nullableString("reminderDate"),
         ).also(::validateTask)
     }
 
@@ -756,12 +758,17 @@ object SyncJsonCodec {
         task.settledAt?.let { require(it in 0..WIRE_MAXIMUM_SAFE_INTEGER) }
         task.deadlineDate?.let(::validateDisplayDate)
         task.reminderTime?.let { require(REMINDER_TIME.matches(it)) }
+        task.reminderDate?.let { value ->
+            validateDisplayDate(value)
+            require(task.reminderTime != null) { "显式提醒日期必须同时设置提醒时间" }
+        }
+        if (task.reminderTime != null) {
+            require(task.periodStart != null || task.reminderDate != null) {
+                "无任务日期的一次性任务必须设置显式提醒日期"
+            }
+        }
         if (task.timeType == WireTimeType.SOMEDAY) {
-            require(
-                task.periodStart == null &&
-                    task.recurrence == WireRecurrence.ONCE &&
-                    task.reminderTime == null,
-            )
+            require(task.periodStart == null && task.recurrence == WireRecurrence.ONCE)
         } else {
             val periodStart = requireNotNull(task.periodStart)
             require(DATE_KEY.matches(periodStart))

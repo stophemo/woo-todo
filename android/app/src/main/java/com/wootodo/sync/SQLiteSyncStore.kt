@@ -1154,6 +1154,7 @@ private fun removeMatchingTrashRows(
         AND IFNULL(target_date, '') = IFNULL(?, '')
         AND IFNULL(deadline_date, '') = IFNULL(?, '')
         AND IFNULL(reminder_time, '') = IFNULL(?, '')
+        AND IFNULL(reminder_date, '') = IFNULL(?, '')
         """.trimIndent(),
         arrayOf(
             task.seriesId,
@@ -1166,6 +1167,7 @@ private fun removeMatchingTrashRows(
             task.periodStart ?: "",
             task.deadlineDate ?: "",
             task.reminderTime ?: "",
+            task.reminderDate ?: "",
         ),
     )
 }
@@ -1179,6 +1181,7 @@ private fun liveTaskMatches(database: SQLiteDatabase, task: TaskEntity): Boolean
         AND IFNULL(target_date, '') = IFNULL(?, '')
         AND IFNULL(deadline_date, '') = IFNULL(?, '')
         AND IFNULL(reminder_time, '') = IFNULL(?, '')
+        AND IFNULL(reminder_date, '') = IFNULL(?, '')
     """.trimIndent()
     return database.query(
         "tasks",
@@ -1195,6 +1198,7 @@ private fun liveTaskMatches(database: SQLiteDatabase, task: TaskEntity): Boolean
             payload.periodStart ?: "",
             payload.deadlineDate ?: "",
             payload.reminderTime ?: "",
+            payload.reminderDate ?: "",
         ),
         null,
         null,
@@ -1363,6 +1367,9 @@ private fun Cursor.toTaskEntity(): TaskEntity {
         else -> maxOf(defaultEnd, deadline)
     }
     val effectiveStart = if (start == null && end != null) end else start
+    val parsedReminderDate = getColumnIndexOrThrow("reminder_date").let { index ->
+        if (isNull(index)) null else LocalDate.parse(getString(index))
+    }
     return TaskEntity(
         id = getString(getColumnIndexOrThrow("id")),
         seriesId = getString(getColumnIndexOrThrow("series_id")),
@@ -1377,14 +1384,19 @@ private fun Cursor.toTaskEntity(): TaskEntity {
         settledAt = getColumnIndexOrThrow("settled_at").let { index ->
             if (isNull(index)) null else getLong(index)
         },
+        reminderDate = parsedReminderDate,
         reminderTime = getColumnIndexOrThrow("reminder_time").let { index ->
-            if (isNull(index) || effectiveStart == null) null else LocalTime.parse(getString(index))
+            if (isNull(index) || (effectiveStart == null && parsedReminderDate == null)) {
+                null
+            } else {
+                LocalTime.parse(getString(index))
+            }
         },
         recurrence = TaskRecurrence.fromRaw(getString(getColumnIndexOrThrow("recurrence"))),
     )
 }
 
-private fun TaskEntity.toContentValues(): ContentValues = ContentValues(14).apply {
+private fun TaskEntity.toContentValues(): ContentValues = ContentValues(15).apply {
     put("id", id)
     put("series_id", seriesId)
     put("title", title)
@@ -1400,11 +1412,8 @@ private fun TaskEntity.toContentValues(): ContentValues = ContentValues(14).appl
     put("created_at", createdAt)
     put("updated_at", updatedAt)
     if (settledAt == null) putNull("settled_at") else put("settled_at", settledAt)
-    if (reminderTime == null || startDate == null) {
-        putNull("reminder_time")
-    } else {
-        put("reminder_time", reminderTime.toString())
-    }
+    if (reminderTime == null) putNull("reminder_time") else put("reminder_time", reminderTime.toString())
+    if (reminderDate == null) putNull("reminder_date") else put("reminder_date", reminderDate.toString())
     if (endDate == null) putNull("deadline_date") else put("deadline_date", endDate.toString())
 }
 
@@ -1431,7 +1440,8 @@ fun TaskEntity.toWirePayload(): TaskInstancePayload {
         createdAt = createdAt,
         updatedAt = updatedAt,
         settledAt = settledAt,
-        reminderTime = if (ranged) reminderTime?.toString() else null,
+        reminderTime = if (start != null || reminderDate != null) reminderTime?.toString() else null,
+        reminderDate = reminderDate?.toString(),
     )
 }
 
@@ -1466,7 +1476,12 @@ fun TaskInstancePayload.toTaskEntity(): TaskEntity {
         createdAt = createdAt,
         updatedAt = updatedAt,
         settledAt = settledAt,
-        reminderTime = if (effectiveStart == null) null else reminderTime?.let(LocalTime::parse),
+        reminderDate = reminderDate?.let(LocalDate::parse),
+        reminderTime = if (effectiveStart == null && reminderDate == null) {
+            null
+        } else {
+            reminderTime?.let(LocalTime::parse)
+        },
         recurrence = if (recurrence == WireRecurrence.REPEAT && timeType == WireTimeType.DAY) {
             TaskRecurrence.DAILY
         } else {

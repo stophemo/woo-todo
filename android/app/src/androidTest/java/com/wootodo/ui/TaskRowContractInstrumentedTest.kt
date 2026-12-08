@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import android.widget.CheckBox
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -11,6 +12,7 @@ import com.wootodo.R
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskStatus
 import java.time.LocalDate
+import java.time.LocalTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -52,6 +54,20 @@ class TaskRowContractInstrumentedTest {
 
             assertEquals("点击 $status 行应打开详情", "task-$status", opened)
         }
+    }
+
+    @Test
+    fun `提醒行同时显示日期和时间`() {
+        val row = bindRow(
+            task(status = TaskStatus.PENDING).copy(
+                reminderDate = LocalDate.of(2026, 7, 14),
+                reminderTime = LocalTime.of(9, 30),
+            ),
+        )
+
+        val meta = row.findViewById<TextView>(R.id.task_status).text.toString()
+        assertTrue(meta, meta.contains("7月14日"))
+        assertTrue(meta, meta.contains("09:30"))
     }
 
     @Test

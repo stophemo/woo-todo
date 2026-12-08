@@ -9,8 +9,10 @@ import com.wootodo.domain.TaskCategories
 import java.time.LocalDate
 import java.time.YearMonth
 
-class TaskDatabase(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, DATABASE_VERSION) {
+class TaskDatabase(
+    context: Context,
+    name: String = DATABASE_NAME,
+) : SQLiteOpenHelper(context.applicationContext, name, null, DATABASE_VERSION) {
 
     override fun onCreate(database: SQLiteDatabase) {
         createSchema(database)
@@ -49,6 +51,16 @@ class TaskDatabase(context: Context) :
         createSyncSchema(database)
         createCategorySchema(database)
         createTrashSchema(database)
+        if (oldVersion < 15) {
+            if (!columnExists(database, "tasks", "reminder_date")) {
+                database.execSQL("ALTER TABLE tasks ADD COLUMN reminder_date TEXT")
+            }
+            if (!columnExists(database, SQLiteTrashTable.TABLE, "reminder_date")) {
+                database.execSQL(
+                    "ALTER TABLE ${SQLiteTrashTable.TABLE} ADD COLUMN reminder_date TEXT",
+                )
+            }
+        }
         if (oldVersion < 11) {
             removeUnusedLegacyCategories(database)
         }
@@ -132,6 +144,7 @@ class TaskDatabase(context: Context) :
                 updated_at INTEGER NOT NULL,
                 settled_at INTEGER,
                 reminder_time TEXT,
+                reminder_date TEXT,
                 deadline_date TEXT
             )
             """.trimIndent(),
@@ -167,6 +180,7 @@ class TaskDatabase(context: Context) :
                 updated_at INTEGER NOT NULL,
                 settled_at INTEGER,
                 reminder_time TEXT,
+                reminder_date TEXT,
                 deadline_date TEXT,
                 deleted_at INTEGER NOT NULL
             )
@@ -505,6 +519,6 @@ class TaskDatabase(context: Context) :
 
     private companion object {
         const val DATABASE_NAME = "woo-todo.db"
-        const val DATABASE_VERSION = 14
+        const val DATABASE_VERSION = 15
     }
 }

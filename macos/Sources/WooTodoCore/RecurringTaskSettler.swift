@@ -67,6 +67,10 @@ public enum RecurringTaskSettler {
                       value: duration - 1,
                       to: nextStart
                   ) else { continue }
+            let shift = calendar.dateComponents([.day], from: start, to: nextStart).day ?? 1
+            let nextReminderDate = task.reminderDate.flatMap {
+                calendar.date(byAdding: .day, value: shift, to: $0)
+            }
 
             let nextID = occurrenceID(seriesID: task.seriesID, startDate: nextStart)
             if deletedTaskIDs.contains(nextID) {
@@ -88,6 +92,7 @@ public enum RecurringTaskSettler {
                 createdAt: now,
                 updatedAt: now,
                 reminderTime: task.reminderTime,
+                reminderDate: nextReminderDate,
                 recurrence: .daily
             ) else {
                 continue

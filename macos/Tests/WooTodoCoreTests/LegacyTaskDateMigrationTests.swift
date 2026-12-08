@@ -32,7 +32,7 @@ struct LegacyTaskDateMigrationTests {
             endDate: date("2026-11-25")
         )
         let daily = try TodoTask(
-            title: "铲屎",
+            title: "检查库存",
             categoryID: "main",
             startDate: date("2026-11-23"),
             endDate: date("2026-11-24"),

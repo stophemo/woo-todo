@@ -91,6 +91,8 @@ enum RepositoryRequest {
         repeats: bool,
         reminder_time: Option<ReminderTime>,
         #[serde(default)]
+        reminder_date: Option<NaiveDate>,
+        #[serde(default)]
         deadline_date: Option<NaiveDate>,
         now: i64,
     },
@@ -102,6 +104,8 @@ enum RepositoryRequest {
         quest_line: QuestLine,
         repeats: bool,
         reminder_time: Option<ReminderTime>,
+        #[serde(default)]
+        reminder_date: Option<NaiveDate>,
         #[serde(default)]
         deadline_date: Option<NaiveDate>,
         now: i64,
@@ -263,6 +267,7 @@ fn call_repository(
             quest_line,
             repeats,
             reminder_time,
+            reminder_date,
             deadline_date,
             now,
         } => serialize(repository.create(
@@ -272,6 +277,7 @@ fn call_repository(
             quest_line,
             repeats,
             reminder_time,
+            reminder_date,
             deadline_date,
             now,
         )?),
@@ -283,6 +289,7 @@ fn call_repository(
             quest_line,
             repeats,
             reminder_time,
+            reminder_date,
             deadline_date,
             now,
         } => serialize(repository.update(
@@ -293,6 +300,7 @@ fn call_repository(
             quest_line,
             repeats,
             reminder_time,
+            reminder_date,
             deadline_date,
             now,
         )?),

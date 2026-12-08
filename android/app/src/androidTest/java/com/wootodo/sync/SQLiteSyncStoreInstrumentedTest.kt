@@ -12,6 +12,7 @@ import com.wootodo.domain.TaskCategory
 import com.wootodo.domain.TaskStatus
 import java.nio.charset.StandardCharsets
 import java.time.LocalDate
+import java.time.LocalTime
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -87,6 +88,45 @@ class SQLiteSyncStoreInstrumentedTest {
 
         store.acknowledgeOperations(listOf(firstRead.opId))
         assertTrue(store.pendingOperations(50).isEmpty())
+    }
+
+    @Test
+    fun `无日期任务的显式提醒日期可写入Outbox并应用远端任务`() = runBlocking {
+        val taskStore = SQLiteTaskStore(database)
+        val reminderDate = LocalDate.of(2026, 7, 22)
+        val local = localTask("task-local-reminder", "本地提醒").copy(
+            startDate = null,
+            endDate = null,
+            reminderDate = reminderDate,
+            reminderTime = LocalTime.of(9, 30),
+        )
+        taskStore.insert(local)
+
+        val store = SQLiteSyncStore(database, credentials)
+        val operation = store.pendingOperations(50).single()
+        val pushed = decrypt(operation) as TaskInstancePayload
+        assertEquals("2026-07-22", pushed.reminderDate)
+        assertEquals("09:30", pushed.reminderTime)
+        assertEquals(WireTimeType.SOMEDAY, pushed.timeType)
+        store.acknowledgeOperations(listOf(operation.opId))
+
+        val remote = remoteTask(local.id, "远端提醒").copy(
+            timeType = WireTimeType.SOMEDAY,
+            periodStart = null,
+            deadlineDate = null,
+            reminderDate = reminderDate.plusDays(1).toString(),
+            reminderTime = "08:15",
+            updatedAt = 2_000,
+        )
+        store.applyRemoteOperations(
+            listOf(operation(1, "op-remote-reminder", 20, remote)),
+            advancingCursorTo = 1,
+        )
+
+        val applied = requireNotNull(taskStore.getById(local.id))
+        assertEquals(reminderDate.plusDays(1), applied.reminderDate)
+        assertEquals(LocalTime.of(8, 15), applied.reminderTime)
+        assertEquals(null, applied.startDate)
     }
 
     @Test

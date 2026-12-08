@@ -9,6 +9,7 @@ import org.junit.Test
 
 class DailyDigestTextTest {
     private val today = LocalDate.of(2026, 11, 22)
+    private val tomorrow = today.plusDays(1)
 
     @Test
     fun `汇总明天进行中明天开始和已逾期任务`() {
@@ -20,7 +21,7 @@ class DailyDigestTextTest {
                 task("以后再说", today.plusDays(3), today.plusDays(3)),
                 task("未安排", null, null),
             ),
-            today,
+            tomorrow,
         )
 
         assertEquals(3, summary.count)
@@ -28,25 +29,27 @@ class DailyDigestTextTest {
     }
 
     @Test
-    fun `每天重复任务会提前进入晚间汇总`() {
+    fun `未到下一周期的已完成任务不占位而无闹钟的待办仍汇总`() {
         val summary = DailyDigestText.summary(
             listOf(
-                task("铲屎", today, today).copy(
+                task("检查库存", today.minusDays(10), today.plusYears(3)).copy(
                     recurrence = com.wootodo.domain.TaskRecurrence.DAILY,
+                    status = TaskStatus.COMPLETED,
                 ),
+                task("整理报表", today.minusDays(7), today.plusYears(6)),
             ),
-            today,
+            tomorrow,
         )
 
         assertEquals(1, summary.count)
-        assertEquals(listOf("铲屎"), summary.titles)
+        assertEquals(listOf("整理报表"), summary.titles)
     }
 
     @Test
     fun `没有明天任务时返回空汇总`() {
         val summary = DailyDigestText.summary(
             listOf(task("以后再说", today.plusDays(3), today.plusDays(3))),
-            today,
+            tomorrow,
         )
 
         assertEquals(0, summary.count)
@@ -55,10 +58,9 @@ class DailyDigestTextTest {
 
     @Test
     fun `超过三条时只保留前三条`() {
-        val tomorrow = today.plusDays(1)
         val summary = DailyDigestText.summary(
             (1..5).map { task("任务$it", tomorrow, tomorrow) },
-            today,
+            tomorrow,
         )
 
         assertEquals(5, summary.count)

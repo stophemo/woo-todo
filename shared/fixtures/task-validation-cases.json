@@ -124,6 +124,50 @@
       }
     },
     {
+      "name": "提前一天提醒的任务",
+      "payload": {
+        "protocolVersion": 1,
+        "entityType": "task",
+        "id": "00000000-0000-4000-8000-000000000008",
+        "seriesId": "00000000-0000-4000-8000-000000000008",
+        "title": "提前提醒",
+        "timezone": "Asia/Shanghai",
+        "questLine": "main",
+        "state": "pending",
+        "recurrence": "once",
+        "sortOrder": 0,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "settledAt": null,
+        "timeType": "day",
+        "periodStart": "2026-07-16",
+        "reminderDate": "2026-07-15",
+        "reminderTime": "09:00"
+      }
+    },
+    {
+      "name": "无日期一次性任务可显式提醒",
+      "payload": {
+        "protocolVersion": 1,
+        "entityType": "task",
+        "id": "00000000-0000-4000-8000-000000000009",
+        "seriesId": "00000000-0000-4000-8000-000000000009",
+        "title": "闲时提醒",
+        "timezone": "Asia/Shanghai",
+        "questLine": "main",
+        "state": "pending",
+        "recurrence": "once",
+        "sortOrder": 0,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "settledAt": null,
+        "timeType": "someday",
+        "periodStart": null,
+        "reminderDate": "2026-08-01",
+        "reminderTime": "09:00"
+      }
+    },
+    {
       "name": "显示配置可携带分类定义",
       "payload": {
         "protocolVersion": 1,
@@ -134,8 +178,16 @@
         "startDate": "2000-01-01",
         "deadlineDate": "2000-01-01",
         "questLines": [
-          { "id": "inbox", "name": "未分类", "order": 0 },
-          { "id": "work", "name": "工作", "order": 1 }
+          {
+            "id": "inbox",
+            "name": "未分类",
+            "order": 0
+          },
+          {
+            "id": "work",
+            "name": "工作",
+            "order": 1
+          }
         ]
       }
     }
@@ -172,8 +224,16 @@
         "startDate": "2000-01-01",
         "deadlineDate": "2000-01-01",
         "questLines": [
-          { "id": "inbox", "name": "未分类", "order": 0 },
-          { "id": "work", "name": "工作", "order": 0 }
+          {
+            "id": "inbox",
+            "name": "未分类",
+            "order": 0
+          },
+          {
+            "id": "work",
+            "name": "工作",
+            "order": 0
+          }
         ]
       }
     },
@@ -478,7 +538,7 @@
       }
     },
     {
-      "name": "闲时任务不能设置提醒时间",
+      "name": "闲时任务不能只设置提醒时间",
       "payload": {
         "protocolVersion": 1,
         "entityType": "task",
@@ -496,6 +556,92 @@
         "updatedAt": 1,
         "reminderTime": "08:30",
         "settledAt": null
+      }
+    },
+    {
+      "name": "拒绝提醒日期缺少提醒时间",
+      "payload": {
+        "protocolVersion": 1,
+        "entityType": "task",
+        "id": "00000000-0000-4000-8000-000000000024",
+        "seriesId": "00000000-0000-4000-8000-000000000024",
+        "title": "只有日期",
+        "timezone": "Asia/Shanghai",
+        "questLine": "main",
+        "state": "pending",
+        "recurrence": "once",
+        "sortOrder": 0,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "settledAt": null,
+        "timeType": "day",
+        "periodStart": "2026-07-16",
+        "reminderDate": "2026-07-15"
+      }
+    },
+    {
+      "name": "拒绝非法提醒日期",
+      "payload": {
+        "protocolVersion": 1,
+        "entityType": "task",
+        "id": "00000000-0000-4000-8000-000000000025",
+        "seriesId": "00000000-0000-4000-8000-000000000025",
+        "title": "非法提醒日期",
+        "timezone": "Asia/Shanghai",
+        "questLine": "main",
+        "state": "pending",
+        "recurrence": "once",
+        "sortOrder": 0,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "settledAt": null,
+        "timeType": "day",
+        "periodStart": "2026-07-16",
+        "reminderDate": "2026-02-30",
+        "reminderTime": "09:00"
+      }
+    },
+    {
+      "name": "拒绝零年提醒日期",
+      "payload": {
+        "protocolVersion": 1,
+        "entityType": "task",
+        "id": "00000000-0000-4000-8000-000000000026",
+        "seriesId": "00000000-0000-4000-8000-000000000026",
+        "title": "零年提醒日期",
+        "timezone": "Asia/Shanghai",
+        "questLine": "main",
+        "state": "pending",
+        "recurrence": "once",
+        "sortOrder": 0,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "settledAt": null,
+        "timeType": "day",
+        "periodStart": "2026-07-16",
+        "reminderDate": "0000-01-01",
+        "reminderTime": "09:00"
+      }
+    },
+    {
+      "name": "拒绝闲时任务只设置提醒日期",
+      "payload": {
+        "protocolVersion": 1,
+        "entityType": "task",
+        "id": "00000000-0000-4000-8000-000000000027",
+        "seriesId": "00000000-0000-4000-8000-000000000027",
+        "title": "闲时只有日期",
+        "timezone": "Asia/Shanghai",
+        "questLine": "main",
+        "state": "pending",
+        "recurrence": "once",
+        "sortOrder": 0,
+        "createdAt": 1,
+        "updatedAt": 1,
+        "settledAt": null,
+        "timeType": "someday",
+        "periodStart": null,
+        "reminderDate": "2026-08-01"
       }
     }
   ]

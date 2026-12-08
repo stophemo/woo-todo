@@ -151,6 +151,7 @@ public final class DashboardStore: ObservableObject {
         startDate: Date? = nil,
         endDate: Date? = nil,
         reminderTime: TaskReminderTime? = nil,
+        reminderDate: Date? = nil,
         recurrence: TaskRecurrence = .once
     ) {
         mutate {
@@ -163,6 +164,7 @@ public final class DashboardStore: ObservableObject {
                 sortIndex: nextSortIndex(),
                 createdAt: date,
                 reminderTime: reminderTime,
+                reminderDate: reminderDate,
                 recurrence: recurrence
             )
             try repository.save(task)
@@ -176,11 +178,15 @@ public final class DashboardStore: ObservableObject {
         startDate: Date?,
         endDate: Date?,
         reminderTime: TaskReminderTime?,
+        reminderDate: Date? = nil,
         recurrence: TaskRecurrence = .once
     ) {
         guard allTasks.first(where: { $0.id == id })?.status == .pending else { return }
         mutate {
             guard let existing = allTasks.first(where: { $0.id == id }) else { return }
+            let effectiveReminderDate = reminderTime == nil
+                ? nil
+                : (reminderDate ?? existing.reminderDate)
             let replacement = try TodoTask(
                 id: existing.id,
                 seriesID: existing.seriesID,
@@ -193,6 +199,7 @@ public final class DashboardStore: ObservableObject {
                 createdAt: existing.createdAt,
                 updatedAt: now(),
                 reminderTime: reminderTime,
+                reminderDate: effectiveReminderDate,
                 completedAt: existing.completedAt,
                 recurrence: recurrence
             )

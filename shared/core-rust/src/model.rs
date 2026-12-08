@@ -217,6 +217,9 @@ pub struct TodoTask {
     pub settled_at: Option<i64>,
     #[serde(default)]
     pub reminder_time: Option<ReminderTime>,
+    /// 提醒日期；缺省时按 period_start 当天提醒，兼容旧任务。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_date: Option<NaiveDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_date: Option<NaiveDate>,
 }
@@ -232,6 +235,7 @@ impl TodoTask {
         sort_order: i32,
         now: i64,
         reminder_time: Option<ReminderTime>,
+        reminder_date: Option<NaiveDate>,
         deadline_date: Option<NaiveDate>,
         id: Option<String>,
     ) -> CoreResult<Self> {
@@ -254,11 +258,8 @@ impl TodoTask {
             created_at: now,
             updated_at: now,
             settled_at: None,
-            reminder_time: if time_type == TimeType::Someday {
-                None
-            } else {
-                reminder_time
-            },
+            reminder_time,
+            reminder_date,
             deadline_date,
         };
         task.validate()?;
@@ -295,13 +296,30 @@ impl TodoTask {
                 "deadlineDate 必须是 0001-01-01 到 9999-12-31 之间的日期",
             ));
         }
+        if let Some(date) = self.reminder_date {
+            if !(1..=9999).contains(&date.year()) {
+                return Err(CoreError::validation(
+                    "reminderDate 必须是 0001-01-01 到 9999-12-31 之间的日期",
+                ));
+            }
+            if self.reminder_time.is_none() {
+                return Err(CoreError::validation(
+                    "reminderDate 必须与非空 reminderTime 同时设置",
+                ));
+            }
+        }
         if self.timezone != TIMEZONE {
             return Err(CoreError::validation("任务时区必须是 Asia/Shanghai"));
         }
-        if self.time_type == TimeType::Someday
-            && (self.recurrence != Recurrence::Once || self.reminder_time.is_some())
-        {
-            return Err(CoreError::validation("闲时任务不能重复或设置提醒"));
+        if self.time_type == TimeType::Someday {
+            if self.recurrence != Recurrence::Once {
+                return Err(CoreError::validation("闲时任务不能重复"));
+            }
+            if self.reminder_time.is_some() && self.reminder_date.is_none() {
+                return Err(CoreError::validation(
+                    "闲时任务设置提醒时必须指定 reminderDate",
+                ));
+            }
         }
         match (self.state, self.settled_at) {
             (TaskState::Pending, None) | (TaskState::Completed | TaskState::Pass, Some(_)) => {
@@ -311,6 +329,12 @@ impl TodoTask {
                 "pending 任务不能有结算时间，completed/pass 任务必须有结算时间",
             )),
         }
+    }
+
+    /// 实际触发提醒的日期。旧任务没有 `reminder_date` 时沿用开始日。
+    pub fn effective_reminder_date(&self) -> Option<NaiveDate> {
+        self.reminder_time?;
+        self.reminder_date.or(self.period_start)
     }
 }
 

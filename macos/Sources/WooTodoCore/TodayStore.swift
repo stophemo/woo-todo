@@ -67,6 +67,7 @@ public final class TodayStore: ObservableObject {
         startDate: Date? = nil,
         endDate: Date? = nil,
         reminderTime: TaskReminderTime? = nil,
+        reminderDate: Date? = nil,
         recurrence: TaskRecurrence = .once
     ) -> Bool {
         addTask(
@@ -75,6 +76,7 @@ public final class TodayStore: ObservableObject {
             startDate: startDate,
             endDate: endDate,
             reminderTime: reminderTime,
+            reminderDate: reminderDate,
             recurrence: recurrence
         ) != nil
     }
@@ -87,6 +89,7 @@ public final class TodayStore: ObservableObject {
         startDate: Date? = nil,
         endDate: Date? = nil,
         reminderTime: TaskReminderTime? = nil,
+        reminderDate: Date? = nil,
         recurrence: TaskRecurrence = .once
     ) -> TodoTask? {
         var created: TodoTask?
@@ -100,6 +103,7 @@ public final class TodayStore: ObservableObject {
                 sortIndex: nextSortIndex(),
                 createdAt: date,
                 reminderTime: reminderTime,
+                reminderDate: reminderDate,
                 recurrence: recurrence
             )
             try repository.save(task)
@@ -119,11 +123,15 @@ public final class TodayStore: ObservableObject {
         startDate: Date?,
         endDate: Date?,
         reminderTime: TaskReminderTime?,
+        reminderDate: Date? = nil,
         recurrence: TaskRecurrence = .once
     ) {
         guard task(id: id)?.status == .pending else { return }
         if perform({
             guard let existing = task(id: id) else { return }
+            let effectiveReminderDate = reminderTime == nil
+                ? nil
+                : (reminderDate ?? existing.reminderDate)
             let replacement = try TodoTask(
                 id: existing.id,
                 seriesID: existing.seriesID,
@@ -136,6 +144,7 @@ public final class TodayStore: ObservableObject {
                 createdAt: existing.createdAt,
                 updatedAt: now(),
                 reminderTime: reminderTime,
+                reminderDate: effectiveReminderDate,
                 completedAt: existing.completedAt,
                 recurrence: recurrence
             )

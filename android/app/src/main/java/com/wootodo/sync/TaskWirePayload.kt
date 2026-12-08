@@ -62,6 +62,7 @@ data class TaskInstancePayload(
     val updatedAt: Long,
     val settledAt: Long?,
     val reminderTime: String? = null,
+    val reminderDate: String? = null,
 ) : TaskWirePayload
 
 data class TombstonePayload(

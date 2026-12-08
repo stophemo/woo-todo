@@ -78,6 +78,7 @@ class TaskRowActionsTest {
             createdAt = 1_000,
             updatedAt = 2_000,
             settledAt = null,
+            reminderDate = LocalDate.of(2026, 7, 16),
             reminderTime = LocalTime.of(9, 30),
         )
 
@@ -88,6 +89,7 @@ class TaskRowActionsTest {
         assertEquals(task.startDate, draft.startDate)
         assertEquals(task.endDate, draft.endDate)
         assertEquals(task.sortOrder, draft.sortOrder)
+        assertEquals(task.reminderDate, draft.reminderDate)
         assertEquals(task.reminderTime, draft.reminderTime)
     }
 }

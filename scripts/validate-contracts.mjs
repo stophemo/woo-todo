@@ -556,13 +556,23 @@ function validateTaskPayload(payload) {
   if (payload.deadlineDate !== undefined && payload.deadlineDate !== null) {
     parseDateKey(payload.deadlineDate);
   }
+  const reminderTime = payload.reminderTime ?? null;
+  const reminderDate = payload.reminderDate ?? null;
+  if (reminderDate !== null) {
+    parseDateKey(reminderDate);
+    if (reminderTime === null) {
+      throw new Error("任务 reminderDate 必须与非空 reminderTime 配对");
+    }
+  }
   if (payload.timeType === "someday") {
     if (
       payload.periodStart !== null
       || payload.recurrence !== "once"
-      || (payload.reminderTime ?? null) !== null
     ) {
-      throw new Error("闲时任务不能携带周期、重复规则或提醒时间");
+      throw new Error("闲时任务不能携带周期或重复规则");
+    }
+    if (reminderTime !== null && reminderDate === null) {
+      throw new Error("闲时任务设置提醒时必须提供 reminderDate");
     }
   } else {
     const date = parseDateKey(payload.periodStart);

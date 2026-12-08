@@ -69,6 +69,12 @@ pub fn settle(
         if tasks.contains_key(&next_id) || reserved_task_ids.contains(&next_id) {
             continue;
         }
+        // 提醒日期相对开始日的提前/延后天数保持不变。
+        let period_shift = next_period_start.signed_duration_since(current_start);
+        let reminder_date = task.reminder_date.map(|date| {
+            date.checked_add_signed(period_shift)
+                .unwrap_or(next_period_start)
+        });
         let next_task = TodoTask {
             id: next_id.clone(),
             period_start: Some(next_period_start),
@@ -76,6 +82,7 @@ pub fn settle(
             created_at: now,
             updated_at: now,
             settled_at: None,
+            reminder_date,
             deadline_date: None,
             ..task
         };

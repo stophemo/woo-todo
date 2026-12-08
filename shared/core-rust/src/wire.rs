@@ -180,6 +180,8 @@ pub struct WireTaskPayload {
     pub updated_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reminder_time: Option<ReminderTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_date: Option<NaiveDate>,
     pub settled_at: Option<i64>,
 }
 
@@ -204,6 +206,8 @@ struct WireTaskPayloadUnchecked {
     updated_at: i64,
     #[serde(default)]
     reminder_time: Option<ReminderTime>,
+    #[serde(default)]
+    reminder_date: Option<NaiveDate>,
     settled_at: Value,
 }
 
@@ -232,6 +236,7 @@ impl<'de> Deserialize<'de> for WireTaskPayload {
             created_at: raw.created_at,
             updated_at: raw.updated_at,
             reminder_time: raw.reminder_time,
+            reminder_date: raw.reminder_date,
             settled_at,
         };
         payload.validate().map_err(D::Error::custom)?;
@@ -259,6 +264,7 @@ impl WireTaskPayload {
             created_at: task.created_at,
             updated_at: task.updated_at,
             reminder_time: task.reminder_time,
+            reminder_date: task.reminder_date,
             settled_at: task.settled_at,
         })
     }
@@ -282,6 +288,7 @@ impl WireTaskPayload {
             updated_at: self.updated_at,
             settled_at: self.settled_at,
             reminder_time: self.reminder_time,
+            reminder_date: self.reminder_date,
             deadline_date: self.deadline_date,
         };
         task.validate()?;
@@ -316,13 +323,25 @@ impl WireTaskPayload {
         if let Some(date) = self.period_start {
             validate_period_start(date, self.time_type)?;
         }
-        if self.time_type == TimeType::Someday {
-            if self.period_start.is_some()
-                || self.recurrence != Recurrence::Once
-                || self.reminder_time.is_some()
-            {
+        if let Some(date) = self.reminder_date {
+            if !(1..=9999).contains(&date.year()) {
                 return Err(CoreError::validation(
-                    "闲时任务的周期、重复或提醒字段组合无效",
+                    "reminderDate 必须是 0001-01-01 到 9999-12-31 之间的日期",
+                ));
+            }
+            if self.reminder_time.is_none() {
+                return Err(CoreError::validation(
+                    "reminderDate 必须与非空 reminderTime 同时设置",
+                ));
+            }
+        }
+        if self.time_type == TimeType::Someday {
+            if self.period_start.is_some() || self.recurrence != Recurrence::Once {
+                return Err(CoreError::validation("闲时任务的周期或重复字段组合无效"));
+            }
+            if self.reminder_time.is_some() && self.reminder_date.is_none() {
+                return Err(CoreError::validation(
+                    "闲时任务设置提醒时必须指定 reminderDate",
                 ));
             }
         } else if self.period_start.is_none() {

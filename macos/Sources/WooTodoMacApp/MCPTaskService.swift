@@ -93,7 +93,11 @@ final class MCPTaskService {
             ],
             "reminderTime": [
                 "type": "string",
-                "description": "任务日期当天的提醒时间，格式 HH:mm；只有设置任务日期时才能使用",
+                "description": "提醒时间，格式 HH:mm；需要任务日期或显式提醒日期",
+            ],
+            "reminderDate": [
+                "type": ["string", "null"],
+                "description": "显式提醒日期，格式 YYYY-MM-DD（Asia/Shanghai）；有提醒时间时可替代任务日期，没有提醒时间时不能单独使用",
             ],
         ]
 
@@ -162,6 +166,7 @@ final class MCPTaskService {
                 name: "add_task",
                 description: """
                 新增一条待办。任务日期可选；设置任务日期后可再提供可选结束日期，省略表示单日任务。不设置任务日期表示完成即止。
+                没有任务日期时，可同时提供 reminderDate（YYYY-MM-DD）和 reminderTime 创建仅提醒的任务。
                 tag 留空表示无标签；不存在的标签会自动创建。返回完整任务，包含新 id 和 tagCreated。
                 """,
                 properties: [
@@ -176,6 +181,7 @@ final class MCPTaskService {
                     "startDate": scheduleProperties["startDate"]!,
                     "endDate": scheduleProperties["endDate"]!,
                     "reminderTime": scheduleProperties["reminderTime"]!,
+                    "reminderDate": scheduleProperties["reminderDate"]!,
                     "recurrence": [
                         "type": "string",
                         "enum": ["once", "daily"],
@@ -189,7 +195,7 @@ final class MCPTaskService {
                 name: "update_task",
                 description: """
                 修改一条待办的部分字段。只传需要修改的字段，未传字段保持原值。
-                tag 传空字符串或 null 清除标签；startDate 传 null 清除任务日期并同时清除提醒；endDate 传 null 表示改成单日任务。
+                tag 传空字符串或 null 清除标签；startDate 传 null 清除任务日期，没有显式提醒日期时同时清除提醒；endDate 传 null 表示改成单日任务。
                 仅待办可编辑。已完成任务请先 reopen_task；已放弃任务是最终状态。
                 """,
                 idempotent: true,
@@ -205,7 +211,7 @@ final class MCPTaskService {
                     ],
                     "startDate": [
                         "type": ["string", "null"],
-                        "description": "新任务日期 YYYY-MM-DD；传 null 清除日期与提醒。省略则保持原日期",
+                        "description": "新任务日期 YYYY-MM-DD；传 null 清除任务日期，没有显式提醒日期时同时清除提醒。省略则保持原日期",
                     ],
                     "endDate": [
                         "type": ["string", "null"],
@@ -213,8 +219,9 @@ final class MCPTaskService {
                     ],
                     "reminderTime": [
                         "type": ["string", "null"],
-                        "description": "新提醒 HH:mm；空字符串或 null 清除提醒；省略则保持原提醒",
+                        "description": "新提醒 HH:mm；空字符串或 null 清除提醒及提醒日期；省略则保持原提醒",
                     ],
+                    "reminderDate": scheduleProperties["reminderDate"]!,
                     "recurrence": [
                         "type": "string",
                         "enum": ["once", "daily"],
@@ -696,6 +703,7 @@ final class MCPTaskService {
             startDate: schedule.startDate,
             endDate: schedule.endDate,
             reminderTime: schedule.reminderTime,
+            reminderDate: schedule.reminderDate,
             recurrence: recurrence
         )
 
@@ -719,6 +727,7 @@ final class MCPTaskService {
             sortIndex: nextSortIndex(),
             createdAt: date,
             reminderTime: schedule.reminderTime,
+            reminderDate: schedule.reminderDate,
             recurrence: recurrence
         )
         try repository.save(task)
@@ -749,7 +758,7 @@ final class MCPTaskService {
 
         let keys = Set(arguments.keys)
         guard keys.contains(where: {
-            ["title", "tag", "startDate", "endDate", "reminderTime", "recurrence"].contains($0)
+            ["title", "tag", "startDate", "endDate", "reminderTime", "reminderDate", "recurrence"].contains($0)
         }) else {
             throw MCPToolError(message: "没有需要更新的字段")
         }
@@ -804,17 +813,36 @@ final class MCPTaskService {
             throw MCPToolError(message: "每天重复的任务必须设置任务日期")
         }
         var reminder = existing.reminderTime
+        var explicitlySetReminderTime = false
         if keys.contains("reminderTime") {
             if let value = try optionalString(arguments, "reminderTime") {
                 guard let parsed = TaskReminderTime(wireValue: value) else {
                     throw MCPToolError(message: "reminderTime 格式应为 HH:mm")
                 }
                 reminder = parsed
+                explicitlySetReminderTime = true
             } else {
                 reminder = nil
             }
         }
-        if schedule.startDate == nil {
+        var reminderDate = existing.reminderDate
+        if keys.contains("reminderDate") {
+            reminderDate = try optionalDate(arguments, "reminderDate")
+        }
+        if reminder == nil {
+            // 清除 reminderTime 时连同 reminderDate 一起清除；
+            // 但显式设置的 reminderDate 不能脱离 reminderTime 单独存在。
+            if keys.contains("reminderDate"), reminderDate != nil {
+                throw MCPToolError(message: "设置 reminderDate 时需要同时设置 reminderTime")
+            }
+            reminderDate = nil
+        }
+        if reminder != nil, schedule.startDate == nil, reminderDate == nil {
+            // 用户主动清除任务日期且没有保留 reminderDate 时，提醒随日期一起失效；
+            // 但显式填写了非空 reminderTime 却没有任何日期，必须报错而不是静默丢弃。
+            guard !explicitlySetReminderTime else {
+                throw MCPToolError(message: "设置 reminderTime 时需要同时设置任务日期或 reminderDate")
+            }
             reminder = nil
         }
 
@@ -831,6 +859,7 @@ final class MCPTaskService {
             createdAt: existing.createdAt,
             updatedAt: now(),
             reminderTime: reminder,
+            reminderDate: reminderDate,
             completedAt: nil,
             recurrence: recurrence
         )
@@ -855,13 +884,15 @@ final class MCPTaskService {
             || existing.startDate != schedule.startDate
             || existing.endDate != schedule.endDate
             || existing.reminderTime != reminder
+            || existing.reminderDate != reminderDate
             || existing.recurrence != recurrence
         let date = now()
         existing.title = title
         existing.categoryID = categoryID
         existing.startDate = schedule.startDate.map { calendar.startOfDay(for: $0) }
         existing.endDate = schedule.endDate.map { calendar.startOfDay(for: $0) }
-        existing.reminderTime = existing.startDate == nil ? nil : reminder
+        existing.reminderTime = reminder
+        existing.reminderDate = reminder == nil ? nil : reminderDate
         existing.recurrence = recurrence
         if changed {
             existing.updatedAt = date
@@ -1321,7 +1352,12 @@ final class MCPTaskService {
 
     private func scheduleArguments(
         _ arguments: [String: Any]
-    ) throws -> (startDate: Date?, endDate: Date?, reminderTime: TaskReminderTime?) {
+    ) throws -> (
+        startDate: Date?,
+        endDate: Date?,
+        reminderTime: TaskReminderTime?,
+        reminderDate: Date?
+    ) {
         let hasStart = arguments.keys.contains("startDate")
         let hasEnd = arguments.keys.contains("endDate")
         guard hasStart || !hasEnd else {
@@ -1335,17 +1371,21 @@ final class MCPTaskService {
         if let start = startDate, let end = endDate, start > end {
             throw MCPToolError(message: "任务日期不能晚于结束日期")
         }
+        let reminderDate = try optionalDate(arguments, "reminderDate")
         var reminder: TaskReminderTime?
         if let rawReminder = try optionalString(arguments, "reminderTime") {
-            guard startDate != nil else {
-                throw MCPToolError(message: "设置 reminderTime 时需要同时设置任务日期")
+            guard startDate != nil || reminderDate != nil else {
+                throw MCPToolError(message: "设置 reminderTime 时需要同时设置任务日期或 reminderDate")
             }
             guard let parsed = TaskReminderTime(wireValue: rawReminder) else {
                 throw MCPToolError(message: "reminderTime 格式应为 HH:mm")
             }
             reminder = parsed
         }
-        return (startDate, endDate, reminder)
+        if reminderDate != nil, reminder == nil {
+            throw MCPToolError(message: "设置 reminderDate 时需要同时设置 reminderTime")
+        }
+        return (startDate, endDate, reminder, reminderDate)
     }
 
     private func taskResult(
@@ -1390,6 +1430,7 @@ final class MCPTaskService {
                 return calendar.isDate(end, inSameDayAs: start) ? nil : end
             }.map(dateString) ?? NSNull(),
             "reminderTime": task.reminderTime?.wireValue ?? NSNull(),
+            "reminderDate": task.reminderDate.map(dateString) ?? NSNull(),
             "dateState": dateState(task, today: today),
             "isOverdue": TaskDateState.isOverdue(task, on: today),
             "isActiveToday": task.status == .pending

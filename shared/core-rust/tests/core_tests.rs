@@ -5,8 +5,8 @@ use rusqlite::Connection;
 use tempfile::tempdir;
 use woo_todo_core::{
     QuestLine, Recurrence, ReminderTime, TaskRepository, TaskState, TimeType, TodoTask,
-    WireDisplayConfigurationPayload, WireQuestLine, calculate_statistics, notification_plans,
-    occurrence_id, settle,
+    WireDisplayConfigurationPayload, WireQuestLine, WireTaskPayload, calculate_statistics,
+    notification_plans, occurrence_id, settle,
 };
 
 fn date(value: &str) -> NaiveDate {
@@ -23,6 +23,7 @@ fn task(id: &str, start: &str, repeats: bool, now: i64) -> TodoTask {
         0,
         now,
         Some(ReminderTime::new(9, 30).expect("测试提醒时间应有效")),
+        None,
         None,
         Some(id.to_owned()),
     )
@@ -137,6 +138,66 @@ fn notification_plan_is_stable_and_only_contains_pending_scheduled_tasks() {
 }
 
 #[test]
+fn notification_uses_explicit_reminder_date_with_legacy_fallback() {
+    let mut explicit = task(
+        "00000000-0000-4000-8000-000000000012",
+        "2026-07-24",
+        false,
+        1,
+    );
+    explicit.reminder_date = Some(date("2026-07-23"));
+    let legacy = task(
+        "00000000-0000-4000-8000-000000000013",
+        "2026-07-24",
+        false,
+        1,
+    );
+    let plans = notification_plans(&[explicit, legacy]);
+    assert_eq!(plans.len(), 2);
+    assert_eq!(plans[0].fire_date, "2026-07-23");
+    assert_eq!(plans[1].fire_date, "2026-07-24");
+}
+
+#[test]
+fn settlement_preserves_reminder_lead_days_across_periods() {
+    let mut daily = task(
+        "00000000-0000-4000-8000-000000000014",
+        "2026-07-20",
+        true,
+        1,
+    );
+    daily.reminder_date = Some(date("2026-07-19"));
+    let result = settle(&[daily], date("2026-07-22"), 2, &HashSet::new());
+    assert!(result.tasks.iter().any(|task| {
+        task.period_start == Some(date("2026-07-22"))
+            && task.reminder_date == Some(date("2026-07-21"))
+    }));
+
+    let mut monthly = task(
+        "00000000-0000-4000-8000-000000000015",
+        "2026-01-01",
+        true,
+        1,
+    );
+    monthly.time_type = TimeType::Month;
+    monthly.period_start = Some(date("2026-01-01"));
+    monthly.reminder_date = Some(date("2025-12-30"));
+    let result = settle(&[monthly], date("2026-03-02"), 2, &HashSet::new());
+    let february = result
+        .tasks
+        .iter()
+        .find(|task| task.period_start == Some(date("2026-02-01")))
+        .expect("应生成二月任务");
+    assert_eq!(february.reminder_date, Some(date("2026-01-30")));
+    let march = result
+        .tasks
+        .iter()
+        .find(|task| task.period_start == Some(date("2026-03-01")))
+        .expect("应生成三月任务");
+    assert_eq!(march.reminder_date, Some(date("2026-02-27")));
+}
+
+#[test]
 fn repository_round_trips_and_settles_idempotently() {
     let directory = tempdir().expect("应创建临时目录");
     let database = directory.path().join("tasks.sqlite3");
@@ -148,6 +209,7 @@ fn repository_round_trips_and_settles_idempotently() {
             date("2026-05-22"),
             QuestLine::main(),
             true,
+            None,
             None,
             None,
             1,
@@ -184,6 +246,7 @@ fn repository_round_trips_optional_deadline() {
             QuestLine::main(),
             false,
             None,
+            None,
             Some(deadline),
             1,
         )
@@ -217,6 +280,7 @@ fn repository_keeps_overdue_once_tasks_in_current_scope() {
             false,
             None,
             None,
+            None,
             1,
         )
         .unwrap();
@@ -227,6 +291,7 @@ fn repository_keeps_overdue_once_tasks_in_current_scope() {
             yesterday,
             QuestLine::side(),
             true,
+            None,
             None,
             None,
             1,
@@ -301,7 +366,73 @@ fn repository_migrates_v1_database_without_losing_tasks() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
+}
+
+#[test]
+fn repository_rebuilds_legacy_table_that_forbids_someday_reminders() {
+    let directory = tempdir().expect("应创建临时目录");
+    let database = directory.path().join("legacy-v3.sqlite3");
+    let connection = Connection::open(&database).expect("应创建旧数据库");
+    connection
+        .execute_batch(
+            r#"
+            CREATE TABLE tasks(
+              id TEXT NOT NULL PRIMARY KEY, series_id TEXT NOT NULL, title TEXT NOT NULL,
+              time_type TEXT NOT NULL, period_start TEXT, quest_line TEXT NOT NULL,
+              status TEXT NOT NULL, recurrence TEXT NOT NULL, sort_order INTEGER NOT NULL,
+              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, settled_at INTEGER,
+              reminder_time TEXT, deadline_date TEXT,
+              CHECK((time_type = 'someday' AND period_start IS NULL AND recurrence = 'once' AND reminder_time IS NULL)
+                 OR (time_type != 'someday' AND period_start IS NOT NULL))
+            );
+            CREATE INDEX idx_tasks_scope ON tasks(time_type, period_start);
+            CREATE INDEX idx_tasks_status ON tasks(status);
+            CREATE TABLE deleted_tasks(
+              id TEXT NOT NULL PRIMARY KEY, deleted_at INTEGER NOT NULL
+            );
+            INSERT INTO tasks VALUES(
+              '00000000-0000-4000-8000-000000000089',
+              '00000000-0000-4000-8000-000000000089',
+              '旧版提醒任务', 'day', '2026-07-28', 'main', 'pending', 'once',
+              0, 1, 1, NULL, '09:30', NULL
+            );
+            PRAGMA user_version = 3;
+            "#,
+        )
+        .expect("应写入旧数据库");
+    drop(connection);
+
+    let mut repository = TaskRepository::open(&database).expect("应迁移旧数据库");
+    let legacy = repository
+        .find("00000000-0000-4000-8000-000000000089")
+        .unwrap()
+        .expect("旧任务应保留");
+    assert_eq!(legacy.reminder_date, None);
+    assert_eq!(legacy.effective_reminder_date(), Some(date("2026-07-28")));
+
+    let someday_id = repository
+        .create(
+            "闲时提醒",
+            TimeType::Someday,
+            date("2026-07-28"),
+            QuestLine::main(),
+            false,
+            Some(ReminderTime::new(9, 0).unwrap()),
+            Some(date("2026-08-01")),
+            None,
+            2,
+        )
+        .unwrap();
+    let someday = repository.find(&someday_id).unwrap().unwrap();
+    assert_eq!(someday.reminder_date, Some(date("2026-08-01")));
+    assert_eq!(someday.effective_reminder_date(), Some(date("2026-08-01")));
+
+    let connection = Connection::open(&database).unwrap();
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 4);
 }
 
 #[test]
@@ -336,6 +467,56 @@ fn task_json_accepts_missing_deadline_and_round_trips_present_deadline() {
 }
 
 #[test]
+fn wire_task_round_trips_reminder_date_and_rejects_unpaired_values() {
+    let mut value = task(
+        "00000000-0000-4000-8000-000000000088",
+        "2026-07-28",
+        false,
+        1,
+    );
+    value.reminder_date = Some(date("2026-07-27"));
+    let wire = WireTaskPayload::from_task(&value).expect("应可编码提醒日期");
+    assert_eq!(wire.reminder_date, Some(date("2026-07-27")));
+    let encoded = serde_json::to_value(&wire).unwrap();
+    assert_eq!(encoded["reminderDate"], "2026-07-27");
+    assert_eq!(
+        serde_json::from_value::<WireTaskPayload>(encoded.clone())
+            .unwrap()
+            .into_task()
+            .unwrap()
+            .reminder_date,
+        Some(date("2026-07-27"))
+    );
+
+    let mut legacy = encoded;
+    legacy.as_object_mut().unwrap().remove("reminderDate");
+    let legacy = serde_json::from_value::<WireTaskPayload>(legacy)
+        .expect("旧正文应兼容")
+        .into_task()
+        .expect("旧正文应可转任务");
+    assert_eq!(legacy.reminder_date, None);
+    assert_eq!(legacy.effective_reminder_date(), legacy.period_start);
+
+    value.reminder_date = NaiveDate::from_ymd_opt(1, 1, 1);
+    assert!(WireTaskPayload::from_task(&value).is_ok());
+    value.reminder_date = NaiveDate::from_ymd_opt(9999, 12, 31);
+    assert!(WireTaskPayload::from_task(&value).is_ok());
+    value.reminder_date = NaiveDate::from_ymd_opt(0, 1, 1);
+    assert!(WireTaskPayload::from_task(&value).is_err());
+
+    let mut unpaired = task(
+        "00000000-0000-4000-8000-000000000089",
+        "2026-07-28",
+        false,
+        1,
+    );
+    unpaired.reminder_time = None;
+    unpaired.reminder_date = Some(date("2026-07-27"));
+    assert!(unpaired.validate().is_err());
+    assert!(WireTaskPayload::from_task(&unpaired).is_err());
+}
+
+#[test]
 fn repository_rejects_deleted_and_mutated_settled_tasks_transactionally() {
     let directory = tempdir().expect("应创建临时目录");
     let database = directory.path().join("tasks.sqlite3");
@@ -359,6 +540,7 @@ fn repository_rejects_deleted_and_mutated_settled_tasks_transactionally() {
             false,
             None,
             None,
+            None,
             3,
         )
         .unwrap();
@@ -380,6 +562,70 @@ fn repository_rejects_deleted_and_mutated_settled_tasks_transactionally() {
 }
 
 #[test]
+fn repository_persists_explicit_reminder_date_and_legacy_updates() {
+    let directory = tempdir().expect("应创建临时目录");
+    let database = directory.path().join("reminder-date.sqlite3");
+    let id = {
+        let mut repository = TaskRepository::open(&database).expect("应打开数据库");
+        let id = repository
+            .create(
+                "闲时提醒",
+                TimeType::Someday,
+                date("2026-07-28"),
+                QuestLine::main(),
+                false,
+                Some(ReminderTime::new(9, 0).unwrap()),
+                Some(date("2026-08-01")),
+                None,
+                1,
+            )
+            .expect("应创建闲时提醒");
+        let stored = repository.find(&id).unwrap().unwrap();
+        assert_eq!(stored.reminder_date, Some(date("2026-08-01")));
+        assert!(
+            repository
+                .update(
+                    &id,
+                    "闲时提醒改名",
+                    TimeType::Someday,
+                    date("2026-07-29"),
+                    QuestLine::main(),
+                    false,
+                    Some(ReminderTime::new(9, 0).unwrap()),
+                    Some(date("2026-08-02")),
+                    None,
+                    2,
+                )
+                .expect("应更新提醒日期")
+        );
+        id
+    };
+
+    let mut repository = TaskRepository::open(&database).expect("应重新打开数据库");
+    let stored = repository.find(&id).unwrap().unwrap();
+    assert_eq!(stored.title, "闲时提醒改名");
+    assert_eq!(stored.reminder_date, Some(date("2026-08-02")));
+    assert_eq!(stored.effective_reminder_date(), Some(date("2026-08-02")));
+
+    let day_id = repository
+        .create(
+            "旧式日任务提醒",
+            TimeType::Day,
+            date("2026-07-28"),
+            QuestLine::main(),
+            false,
+            Some(ReminderTime::new(9, 30).unwrap()),
+            None,
+            None,
+            3,
+        )
+        .expect("旧式正文应可创建");
+    let day = repository.find(&day_id).unwrap().unwrap();
+    assert_eq!(day.reminder_date, None);
+    assert_eq!(day.effective_reminder_date(), Some(date("2026-07-28")));
+}
+
+#[test]
 fn repository_clears_selected_and_all_history_idempotently() {
     let directory = tempdir().expect("应创建临时目录");
     let database = directory.path().join("clear-history.sqlite3");
@@ -391,6 +637,7 @@ fn repository_clears_selected_and_all_history_idempotently() {
             date("2026-07-24"),
             QuestLine::main(),
             false,
+            None,
             None,
             None,
             1,
@@ -405,6 +652,7 @@ fn repository_clears_selected_and_all_history_idempotently() {
             false,
             None,
             None,
+            None,
             2,
         )
         .unwrap();
@@ -415,6 +663,7 @@ fn repository_clears_selected_and_all_history_idempotently() {
             date("2026-07-24"),
             QuestLine::extra(),
             false,
+            None,
             None,
             None,
             3,
@@ -450,6 +699,7 @@ fn repository_reopens_only_current_completed_tasks_and_resettles_idempotently() 
             date("2026-07-24"),
             QuestLine::main(),
             true,
+            None,
             None,
             None,
             1,
@@ -499,8 +749,8 @@ fn repository_reopens_only_current_completed_tasks_and_resettles_idempotently() 
 }
 
 #[test]
-fn someday_task_cannot_repeat_or_schedule_notification() {
-    let mut value = TodoTask::create(
+fn someday_task_cannot_repeat_and_reminder_requires_explicit_date() {
+    let missing_date = TodoTask::create(
         "闲时阅读",
         TimeType::Someday,
         date("2026-07-24"),
@@ -510,12 +760,31 @@ fn someday_task_cannot_repeat_or_schedule_notification() {
         1,
         Some(ReminderTime::new(8, 0).unwrap()),
         None,
+        None,
+        Some("00000000-0000-4000-8000-000000000090".to_owned()),
+    );
+    assert!(missing_date.is_err());
+
+    let mut value = TodoTask::create(
+        "闲时阅读",
+        TimeType::Someday,
+        date("2026-07-24"),
+        QuestLine::extra(),
+        true,
+        0,
+        1,
+        Some(ReminderTime::new(8, 0).unwrap()),
+        Some(date("2026-08-01")),
+        None,
         Some("00000000-0000-4000-8000-000000000090".to_owned()),
     )
     .unwrap();
     assert_eq!(value.recurrence, Recurrence::Once);
-    assert!(value.reminder_time.is_none());
-    assert!(notification_plans(&[value.clone()]).is_empty());
+    assert_eq!(value.reminder_date, Some(date("2026-08-01")));
+    assert_eq!(value.effective_reminder_date(), Some(date("2026-08-01")));
+    let plans = notification_plans(&[value.clone()]);
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].fire_date, "2026-08-01");
 
     value.recurrence = Recurrence::Repeat;
     assert!(value.validate().is_err());

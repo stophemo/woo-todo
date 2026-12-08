@@ -68,11 +68,30 @@
             android:text="@string/task_reminder_enabled" />
 
         <Button
-            android:id="@+id/reminder_time_button"
+            android:id="@+id/reminder_date_button"
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/task_reminder_not_set"
+            android:layout_marginTop="6dp"
+            android:text="@string/task_reminder_date_title"
+            android:visibility="gone" />
+
+        <TimePicker
+            android:id="@+id/reminder_time_picker"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:timePickerMode="spinner"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/reminder_summary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:textAppearance="?attr/textAppearanceBodyMedium"
+            android:textColor="@color/task_text"
             android:visibility="gone" />
 
         <TextView

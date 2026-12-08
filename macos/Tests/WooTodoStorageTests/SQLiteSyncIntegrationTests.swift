@@ -101,6 +101,93 @@ struct SQLiteSyncIntegrationTests {
         #expect(payload.timeType == .day)
     }
 
+    @Test("无日期提醒任务的提醒日期会进入 outbox 并在编辑后保留")
+    func reminderDateEntersWirePayload() async throws {
+        let configuration = syncConfiguration()
+        let repository = try SQLiteTaskRepository(
+            path: ":memory:",
+            syncConfiguration: configuration
+        )
+        let createdAt = date("2026-07-15T08:00:00+08:00")
+        let task = try TodoTask(
+            title: "闲时提醒",
+            categoryID: "main",
+            createdAt: createdAt,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: date("2026-07-21T00:00:00+08:00")
+        )
+        try repository.save(task)
+
+        let firstOperation = try #require(try await repository.pendingOperations(limit: 10).first)
+        guard case .task(let payload) = try open(firstOperation, configuration: configuration) else {
+            Issue.record("outbox 应为任务正文")
+            return
+        }
+        #expect(payload.timeType == .someday)
+        #expect(payload.periodStart == nil)
+        #expect(payload.reminderTime == "09:00")
+        #expect(payload.reminderDate == "2026-07-21")
+
+        var edited = try #require(try repository.fetchAll().first)
+        edited.title = "只改标题"
+        edited.updatedAt = createdAt.addingTimeInterval(60)
+        try repository.save(edited)
+
+        let operations = try await repository.pendingOperations(limit: 10)
+        let latest = try #require(operations.last)
+        guard case .task(let editedPayload) = try open(latest, configuration: configuration) else {
+            Issue.record("编辑后 outbox 应为任务正文")
+            return
+        }
+        #expect(editedPayload.title == "只改标题")
+        #expect(editedPayload.reminderTime == "09:00")
+        #expect(editedPayload.reminderDate == "2026-07-21")
+    }
+
+    @Test("应用远端无日期提醒后会保留提醒日期并可重新上行")
+    func remoteReminderDateIsAppliedAndReencoded() async throws {
+        let configuration = syncConfiguration()
+        let repository = try SQLiteTaskRepository(
+            path: ":memory:",
+            syncConfiguration: configuration
+        )
+        let createdAt = date("2026-07-15T08:00:00+08:00")
+        let remote = try TodoTask(
+            title: "远端提醒",
+            categoryID: "main",
+            createdAt: createdAt,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: date("2026-08-01T00:00:00+08:00")
+        )
+        try await repository.applyRemoteOperations([
+            try remoteTaskOperation(
+                remote,
+                kind: .upsert,
+                lamport: 1,
+                serverSequence: 1,
+                deviceID: "device-z",
+                configuration: configuration
+            ),
+        ], advancingCursorTo: 1)
+
+        let applied = try #require(try repository.fetchAll().first)
+        #expect(applied.startDate == nil)
+        #expect(applied.reminderDate == date("2026-08-01T00:00:00+08:00"))
+        #expect(try await repository.pendingOperations(limit: 10).isEmpty)
+
+        var edited = applied
+        edited.title = "远端提醒已编辑"
+        edited.updatedAt = createdAt.addingTimeInterval(60)
+        try repository.save(edited)
+        let operation = try #require(try await repository.pendingOperations(limit: 10).first)
+        guard case .task(let payload) = try open(operation, configuration: configuration) else {
+            Issue.record("本地编辑应写入任务正文")
+            return
+        }
+        #expect(payload.reminderTime == "09:00")
+        #expect(payload.reminderDate == "2026-08-01")
+    }
+
     @Test("删除后恢复会以新任务正文进入 outbox")
     func restoreAfterDeleteEntersOutboxAsNewTask() async throws {
         let configuration = syncConfiguration()
@@ -1964,6 +2051,8 @@ private func remoteTaskOperation(
         sortOrder: Int64(task.sortIndex),
         createdAt: milliseconds(task.createdAt),
         updatedAt: milliseconds(task.updatedAt),
+        reminderTime: task.reminderTime?.wireValue,
+        reminderDate: task.reminderDate.map { formatter.string(from: $0) },
         settledAt: task.status == .pending
             ? nil
             : milliseconds(task.completedAt ?? task.updatedAt)

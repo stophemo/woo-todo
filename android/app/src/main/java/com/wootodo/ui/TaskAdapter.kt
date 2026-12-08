@@ -211,8 +211,15 @@ internal class TaskAdapter(
         if (task.recurrence == com.wootodo.domain.TaskRecurrence.DAILY) {
             add(itemViewContextString(R.string.repeat_daily))
         }
-        task.reminderTime?.let {
-            add(itemViewContextString(R.string.task_reminder_time_short, it.toString()))
+        task.reminderTime?.let { time ->
+            val reminderDate = task.reminderDate ?: task.startDate ?: today
+            add(
+                itemViewContextString(
+                    R.string.task_reminder_short,
+                    ReminderDateRules.formatDate(reminderDate, today),
+                    time.toString(),
+                ),
+            )
         }
     }.joinToString(" · ")
 

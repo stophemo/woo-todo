@@ -18,6 +18,7 @@ data class TaskEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val settledAt: Long?,
+    val reminderDate: LocalDate? = null,
     val reminderTime: LocalTime? = null,
     val recurrence: TaskRecurrence = TaskRecurrence.ONCE,
 )
@@ -40,6 +41,7 @@ fun TaskEntity.toDomain(): Task =
         createdAt = createdAt,
         updatedAt = updatedAt,
         settledAt = settledAt,
+        reminderDate = reminderDate,
         reminderTime = reminderTime,
         recurrence = recurrence,
     )

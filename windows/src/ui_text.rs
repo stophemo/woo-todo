@@ -63,7 +63,19 @@ pub fn task_badges(task: &TodoTask, today: NaiveDate) -> String {
         values.push(time_type_label(task.time_type).to_owned());
     }
     if let Some(reminder) = task.reminder_time {
-        values.push(format!("提醒 {:02}:{:02}", reminder.hour, reminder.minute));
+        let label = match task
+            .reminder_date
+            .filter(|date| Some(*date) != task.period_start)
+        {
+            Some(date) => format!(
+                "提醒 {} {:02}:{:02}",
+                date.format("%m-%d"),
+                reminder.hour,
+                reminder.minute
+            ),
+            None => format!("提醒 {:02}:{:02}", reminder.hour, reminder.minute),
+        };
+        values.push(label);
     }
     if let Some(deadline) = task.deadline_date {
         let days = deadline.signed_duration_since(today).num_days();
@@ -109,6 +121,7 @@ mod tests {
             updated_at: 1,
             settled_at: None,
             reminder_time: ReminderTime::new(9, 30).ok(),
+            reminder_date: None,
             deadline_date: None,
         };
         assert_eq!(time_type_label(TimeType::Week), "每周");
@@ -121,6 +134,23 @@ mod tests {
         );
         assert_eq!(
             task_badges(&task, NaiveDate::from_ymd_opt(2026, 7, 27).unwrap()),
+            "提醒 09:30"
+        );
+        let mut with_lead_date = task.clone();
+        with_lead_date.reminder_date = NaiveDate::from_ymd_opt(2026, 7, 26);
+        assert_eq!(
+            task_badges(
+                &with_lead_date,
+                NaiveDate::from_ymd_opt(2026, 7, 27).unwrap()
+            ),
+            "提醒 07-26 09:30"
+        );
+        with_lead_date.reminder_date = with_lead_date.period_start;
+        assert_eq!(
+            task_badges(
+                &with_lead_date,
+                NaiveDate::from_ymd_opt(2026, 7, 27).unwrap()
+            ),
             "提醒 09:30"
         );
     }
@@ -142,6 +172,7 @@ mod tests {
             updated_at: 1,
             settled_at: None,
             reminder_time: None,
+            reminder_date: None,
             deadline_date: NaiveDate::from_ymd_opt(2026, 7, 27),
         };
         let today = NaiveDate::from_ymd_opt(2026, 7, 27).unwrap();

@@ -2,6 +2,7 @@ package com.wootodo.domain
 
 import com.wootodo.data.TaskEntity
 import java.time.LocalDate
+import java.time.LocalTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -12,7 +13,7 @@ class RecurringTaskSettlerTest {
 
     @Test
     fun `未完成的每日任务记为放弃并生成今天的新任务`() {
-        val task = task("铲屎", LocalDate.of(2026, 11, 19), LocalDate.of(2026, 11, 19))
+        val task = task("检查库存", LocalDate.of(2026, 11, 19), LocalDate.of(2026, 11, 19))
 
         val result = RecurringTaskSettler.settle(listOf(task), today, now)
 
@@ -20,7 +21,7 @@ class RecurringTaskSettlerTest {
         assertEquals(TaskStatus.PASS, result.updatedTasks.single().status)
         assertEquals(1, result.createdTasks.size)
         val next = result.createdTasks.single()
-        assertEquals("铲屎", next.title)
+        assertEquals("检查库存", next.title)
         assertEquals(task.seriesId, next.seriesId)
         assertEquals(TaskStatus.PENDING, next.status)
         assertEquals(today, next.startDate)
@@ -34,7 +35,7 @@ class RecurringTaskSettlerTest {
 
     @Test
     fun `连续漏做会逐日记录放弃并补齐到今天`() {
-        val task = task("铲屎", LocalDate.of(2026, 11, 17), LocalDate.of(2026, 11, 17))
+        val task = task("检查库存", LocalDate.of(2026, 11, 17), LocalDate.of(2026, 11, 17))
 
         val result = RecurringTaskSettler.settle(listOf(task), today, now)
 
@@ -51,9 +52,28 @@ class RecurringTaskSettlerTest {
     }
 
     @Test
+    fun `显式提醒日期按两次开始日期之差平移`() {
+        val task = task(
+            "跨日提醒",
+            LocalDate.of(2026, 11, 18),
+            LocalDate.of(2026, 11, 19),
+        ).copy(
+            reminderDate = LocalDate.of(2026, 11, 17),
+            reminderTime = LocalTime.of(9, 0),
+        )
+
+        val next = RecurringTaskSettler.settle(listOf(task), today, now).createdTasks.single()
+
+        assertEquals(today, next.startDate)
+        assertEquals(today.plusDays(1), next.endDate)
+        assertEquals(today.minusDays(1), next.reminderDate)
+        assertEquals(LocalTime.of(9, 0), next.reminderTime)
+    }
+
+    @Test
     fun `已完成的上一条不会改写但仍生成下一条`() {
         val task = task(
-            "铲屎",
+            "检查库存",
             LocalDate.of(2026, 11, 19),
             LocalDate.of(2026, 11, 19),
         ).copy(status = TaskStatus.COMPLETED, settledAt = now)
@@ -67,7 +87,7 @@ class RecurringTaskSettlerTest {
 
     @Test
     fun `重复结算保持幂等`() {
-        val task = task("铲屎", LocalDate.of(2026, 11, 19), LocalDate.of(2026, 11, 19))
+        val task = task("检查库存", LocalDate.of(2026, 11, 19), LocalDate.of(2026, 11, 19))
         val first = RecurringTaskSettler.settle(listOf(task), today, now)
         val settled = listOf(task)
             .filterNot { original -> first.updatedTasks.any { it.id == original.id } } +
@@ -80,7 +100,7 @@ class RecurringTaskSettlerTest {
 
     @Test
     fun `删除下一条后序列停止`() {
-        val task = task("铲屎", LocalDate.of(2026, 11, 19), LocalDate.of(2026, 11, 19))
+        val task = task("检查库存", LocalDate.of(2026, 11, 19), LocalDate.of(2026, 11, 19))
         val nextId = RecurringTaskSettler.occurrenceId(task.seriesId, today)
 
         val result = RecurringTaskSettler.settle(

@@ -7,6 +7,7 @@ struct FullTaskInput {
     let startDate: Date?
     let endDate: Date?
     let reminderTime: TaskReminderTime?
+    let reminderDate: Date?
     let recurrence: TaskRecurrence
 }
 
@@ -210,12 +211,14 @@ struct FullTaskEditorView: View {
         guard !normalizedTitle.isEmpty else { return }
         if dateRangeEnabled && endDateEnabled && startDate > endDate { return }
         guard let categoryID = resolvedCategoryID() else { return }
+        let reminder = resolvedReminder()
         save(FullTaskInput(
             title: normalizedTitle,
             categoryID: categoryID,
             startDate: dateRangeEnabled ? startDate : nil,
             endDate: dateRangeEnabled && endDateEnabled ? endDate : nil,
-            reminderTime: dateRangeEnabled && reminderEnabled ? selectedReminderTime : nil,
+            reminderTime: reminder.time,
+            reminderDate: reminder.date,
             recurrence: dateRangeEnabled && dailyRepeat ? .daily : .once
         ))
         dismiss()
@@ -245,6 +248,24 @@ struct FullTaskEditorView: View {
         } catch {
             categoryError = error.localizedDescription
             return nil
+        }
+    }
+
+    /// 编辑时保留显式提醒日期；无任务日期的提醒任务不因修改普通字段被清除。
+    private func resolvedReminder() -> (time: TaskReminderTime?, date: Date?) {
+        switch mode {
+        case .create:
+            guard dateRangeEnabled, reminderEnabled else { return (nil, nil) }
+            return (selectedReminderTime, nil)
+        case let .edit(task):
+            if dateRangeEnabled {
+                guard reminderEnabled else { return (nil, nil) }
+                return (selectedReminderTime, task.reminderDate)
+            }
+            if task.startDate == nil, let time = task.reminderTime {
+                return (time, task.reminderDate)
+            }
+            return (nil, nil)
         }
     }
 

@@ -153,6 +153,16 @@
     <string name="task_reminder_summary_format">将于 %1$s %2$s 发送普通通知。</string>
     <string name="task_reminder_summary_past">原定于 %1$s %2$s 提醒；该时间已过。</string>
     <string name="task_reminder_summary_history">提醒时间：%1$s %2$s（普通通知，仅作记录）。</string>
+    <string name="task_reminder_summary_time_incomplete">将于 %1$s 提醒；请先填写 0–23 的小时和 0–59 的分钟。</string>
+    <string name="task_reminder_time_label">提醒时间（24 小时制）</string>
+    <string name="task_reminder_hour_hint">小时（0–23）</string>
+    <string name="task_reminder_minute_hint">分钟（0–59）</string>
+    <string name="task_reminder_time_separator">:</string>
+    <string name="task_reminder_time_pick">用系统时间选择…</string>
+    <string name="task_reminder_hour_required">请填写小时</string>
+    <string name="task_reminder_minute_required">请填写分钟</string>
+    <string name="task_reminder_hour_invalid">小时需为 0–23</string>
+    <string name="task_reminder_minute_invalid">分钟需为 0–59</string>
     <string name="task_reminder_history_hint">这条任务已结束，提醒时间仅作记录，不会再发送通知。</string>
     <string name="task_reminder_date_title">选择提醒日期</string>
     <string name="task_reminder_date_task_day">任务当天（%1$s）</string>

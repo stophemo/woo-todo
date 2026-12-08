@@ -2,6 +2,7 @@ package com.wootodo.ui
 
 import android.app.DatePickerDialog
 import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
@@ -10,7 +11,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.TimePicker
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -19,6 +19,7 @@ import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import com.wootodo.R
 import com.wootodo.data.TaskRepository
@@ -53,7 +54,12 @@ class EditTaskActivity : AppCompatActivity() {
     private lateinit var endDateButton: Button
     private lateinit var reminderSwitch: SwitchCompat
     private lateinit var reminderDateButton: Button
-    private lateinit var reminderTimePicker: TimePicker
+    private lateinit var reminderTimeContainer: LinearLayout
+    private lateinit var reminderHourLayout: TextInputLayout
+    private lateinit var reminderHourInput: TextInputEditText
+    private lateinit var reminderMinuteLayout: TextInputLayout
+    private lateinit var reminderMinuteInput: TextInputEditText
+    private lateinit var reminderTimePickButton: Button
     private lateinit var reminderSummary: TextView
     private lateinit var reminderHint: TextView
     private lateinit var repeatDailySwitch: SwitchCompat
@@ -66,17 +72,7 @@ class EditTaskActivity : AppCompatActivity() {
     private var endDate: LocalDate = TaskDateRules.today()
     /** 空表示跟随任务开始当天；没有任务日期时界面按今天显示。 */
     private var reminderDate: LocalDate? = null
-    private var reminderTime: LocalTime
-        get() {
-            // 滚轮也支持键盘输入；保存、旋屏和返回检查都要读到尚未失焦的编辑值。
-            // TimePicker 自身通常不持焦点，必须清掉当前获得焦点的子 EditText。
-            reminderTimePicker.findFocus()?.clearFocus()
-            return pickerTime()
-        }
-        set(value) {
-            reminderTimePicker.hour = value.hour
-            reminderTimePicker.minute = value.minute
-        }
+    private val defaultReminderTime = LocalTime.of(9, 0)
     private var repeatDaily = false
     private var editingTask: Task? = null
     private var isLoading = true
@@ -100,9 +96,13 @@ class EditTaskActivity : AppCompatActivity() {
         endDateButton = findViewById(R.id.end_date_button)
         reminderSwitch = findViewById(R.id.reminder_switch)
         reminderDateButton = findViewById(R.id.reminder_date_button)
-        reminderTimePicker = findViewById(R.id.reminder_time_picker)
-        reminderTimePicker.setIs24HourView(true)
-        reminderTime = LocalTime.of(9, 0)
+        reminderTimeContainer = findViewById(R.id.reminder_time_container)
+        reminderHourLayout = findViewById(R.id.reminder_hour_layout)
+        reminderHourInput = findViewById(R.id.reminder_hour_input)
+        reminderMinuteLayout = findViewById(R.id.reminder_minute_layout)
+        reminderMinuteInput = findViewById(R.id.reminder_minute_input)
+        reminderTimePickButton = findViewById(R.id.reminder_time_pick_button)
+        setReminderTime(defaultReminderTime)
         reminderSummary = findViewById(R.id.reminder_summary)
         reminderHint = findViewById(R.id.reminder_hint)
         repeatDailySwitch = findViewById(R.id.repeat_daily_switch)
@@ -146,9 +146,15 @@ class EditTaskActivity : AppCompatActivity() {
         startDateButton.setOnClickListener { showDatePicker(isStart = true) }
         endDateButton.setOnClickListener { showDatePicker(isStart = false) }
         reminderDateButton.setOnClickListener { showReminderDateDialog() }
-        reminderTimePicker.setOnTimeChangedListener { _, _, _ ->
+        reminderHourInput.doAfterTextChanged {
+            reminderHourLayout.error = null
             if (!isLoading) updateReminderControls()
         }
+        reminderMinuteInput.doAfterTextChanged {
+            reminderMinuteLayout.error = null
+            if (!isLoading) updateReminderControls()
+        }
+        reminderTimePickButton.setOnClickListener { showReminderTimePicker() }
         reminderSwitch.setOnCheckedChangeListener { _, _ ->
             // reminderDate 为空表示跟随任务当天（无任务日期时显示今天），
             // 不能在开启提醒时把它锁成显式今天，否则之后再选任务日期不会跟随。
@@ -201,9 +207,7 @@ class EditTaskActivity : AppCompatActivity() {
         endDateEnabled = state?.getBoolean(STATE_END_DATE_ENABLED) ?: false
         state?.getString(STATE_END_DATE)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
             ?.let { endDate = it }
-        reminderTime = state?.getString(STATE_REMINDER_TIME)
-            ?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
-            ?: reminderTime
+        if (!restoreReminderTimeText(state)) setReminderTime(defaultReminderTime)
         reminderDate = restoredReminderDate(state, fallback = null)
         reminderSwitch.isChecked = state?.getBoolean(STATE_REMINDER_ENABLED) ?: false
         repeatDaily = state?.getBoolean(STATE_REPEAT_DAILY) ?: false
@@ -239,10 +243,9 @@ class EditTaskActivity : AppCompatActivity() {
             ?: (task.startDate != null && task.endDate != null && task.endDate.isAfter(task.startDate))
         dateRangeEnabled = state?.getBoolean(STATE_DATE_RANGE_ENABLED)
             ?: (task.startDate != null)
-        reminderTime = state?.getString(STATE_REMINDER_TIME)
-            ?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
-            ?: task.reminderTime
-            ?: reminderTime
+        if (!restoreReminderTimeText(state)) {
+            setReminderTime(task.reminderTime ?: defaultReminderTime)
+        }
         reminderDate = restoredReminderDate(state, fallback = task.reminderDate)
         reminderSwitch.isChecked = state?.getBoolean(STATE_REMINDER_ENABLED)
             ?: (task.reminderTime != null)
@@ -269,7 +272,11 @@ class EditTaskActivity : AppCompatActivity() {
             endDateButton,
             reminderSwitch,
             reminderDateButton,
-            reminderTimePicker,
+            reminderHourLayout,
+            reminderHourInput,
+            reminderMinuteLayout,
+            reminderMinuteInput,
+            reminderTimePickButton,
             repeatDailySwitch,
         ).forEach { it.isEnabled = editable }
         saveButton.isVisible = editable
@@ -292,8 +299,82 @@ class EditTaskActivity : AppCompatActivity() {
         )
     }
 
-    private fun pickerTime(): LocalTime =
-        LocalTime.of(reminderTimePicker.hour, reminderTimePicker.minute)
+    private fun setReminderTime(value: LocalTime) {
+        reminderHourInput.setText(value.hour.toString().padStart(2, '0'))
+        reminderMinuteInput.setText(value.minute.toString().padStart(2, '0'))
+    }
+
+    private fun parsedReminderTime(): LocalTime? {
+        val hour = reminderHourInput.text?.toString().orEmpty().trim().toIntOrNull()
+            ?: return null
+        val minute = reminderMinuteInput.text?.toString().orEmpty().trim().toIntOrNull()
+            ?: return null
+        if (hour !in 0..23 || minute !in 0..59) return null
+        return LocalTime.of(hour, minute)
+    }
+
+    /** 保存时校验输入框原文，非法值只提示，不回写或四舍五入。 */
+    private fun validateReminderTimeInput(): LocalTime? {
+        val hourText = reminderHourInput.text?.toString().orEmpty().trim()
+        val minuteText = reminderMinuteInput.text?.toString().orEmpty().trim()
+        val hour = hourText.toIntOrNull()
+        val minute = minuteText.toIntOrNull()
+        val hourError = when {
+            hourText.isEmpty() -> getString(R.string.task_reminder_hour_required)
+            hour == null || hour !in 0..23 -> getString(R.string.task_reminder_hour_invalid)
+            else -> null
+        }
+        val minuteError = when {
+            minuteText.isEmpty() -> getString(R.string.task_reminder_minute_required)
+            minute == null || minute !in 0..59 -> getString(R.string.task_reminder_minute_invalid)
+            else -> null
+        }
+        reminderHourLayout.error = hourError
+        reminderMinuteLayout.error = minuteError
+        if (hourError != null || minuteError != null) {
+            if (hourError != null) reminderHourInput.requestFocus() else reminderMinuteInput.requestFocus()
+            return null
+        }
+        return LocalTime.of(hour ?: return null, minute ?: return null)
+    }
+
+    private fun reminderTimeRawText(): String {
+        val hour = reminderHourInput.text?.toString().orEmpty().ifBlank { "--" }
+        val minute = reminderMinuteInput.text?.toString().orEmpty().ifBlank { "--" }
+        return "$hour:$minute"
+    }
+
+    private fun restoreReminderTimeText(state: Bundle?): Boolean {
+        val hour = state?.getString(STATE_REMINDER_HOUR_TEXT)
+        val minute = state?.getString(STATE_REMINDER_MINUTE_TEXT)
+        if (hour != null && minute != null) {
+            // 旋屏恢复用户当前原文，不把“9”改写成“09”。
+            reminderHourInput.setText(hour)
+            reminderMinuteInput.setText(minute)
+            return true
+        }
+        val legacy = state?.getString(STATE_REMINDER_TIME)
+            ?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+        if (legacy != null) {
+            setReminderTime(legacy)
+            return true
+        }
+        return false
+    }
+
+    private fun showReminderTimePicker() {
+        val initial = parsedReminderTime() ?: defaultReminderTime
+        TimePickerDialog(
+            this,
+            { _, hour, minute ->
+                setReminderTime(LocalTime.of(hour, minute))
+                updateReminderControls()
+            },
+            initial.hour,
+            initial.minute,
+            true,
+        ).show()
+    }
 
     private fun restoredReminderDate(state: Bundle?, fallback: LocalDate?): LocalDate? {
         if (state == null || !state.containsKey(STATE_REMINDER_DATE)) return fallback
@@ -313,7 +394,7 @@ class EditTaskActivity : AppCompatActivity() {
 
     private fun updateReminderControls() {
         val enabled = reminderSwitch.isChecked
-        listOf(reminderDateButton, reminderTimePicker, reminderSummary, reminderHint)
+        listOf(reminderTimeContainer, reminderDateButton, reminderSummary, reminderHint)
             .forEach { it.isVisible = enabled }
         if (!enabled) return
 
@@ -322,8 +403,8 @@ class EditTaskActivity : AppCompatActivity() {
         val view = ReminderDateRules.describe(reminderDate, taskDate, today)
         val dateText = ReminderDateRules.formatDate(view.date, today)
         val relationText = reminderRelationText(view)
-        // 这里读取底层值，不能走 reminderTime getter：输入过程中清焦点会收起键盘。
-        val timeText = pickerTime().toString()
+        val parsedTime = parsedReminderTime()
+        val timeText = parsedTime?.toString() ?: reminderTimeRawText()
         val dailyEndText = dailyInstanceEndDate()
             ?.takeIf { ReminderDateRules.isReminderAfterDailyEnd(reminderDate, it) }
             ?.let { ReminderDateRules.formatDate(it, today) }
@@ -339,12 +420,14 @@ class EditTaskActivity : AppCompatActivity() {
             relationText,
         )
         val finished = editingTask != null && editingTask?.status != TaskStatus.PENDING
-        val summaryRes = when {
-            finished -> R.string.task_reminder_summary_history
-            view.date.isBefore(today) -> R.string.task_reminder_summary_past
-            else -> R.string.task_reminder_summary_format
+        reminderSummary.text = when {
+            finished -> getString(R.string.task_reminder_summary_history, dateText, timeText)
+            view.date.isBefore(today) ->
+                getString(R.string.task_reminder_summary_past, dateText, timeText)
+            parsedTime == null ->
+                getString(R.string.task_reminder_summary_time_incomplete, dateText)
+            else -> getString(R.string.task_reminder_summary_format, dateText, timeText)
         }
-        reminderSummary.text = getString(summaryRes, dateText, timeText)
         reminderHint.text = when {
             finished -> getString(R.string.task_reminder_history_hint)
             dailyEndText != null -> getString(
@@ -537,6 +620,11 @@ class EditTaskActivity : AppCompatActivity() {
         }
         val reminderEnabled = reminderSwitch.isChecked
         val today = TaskDateRules.today()
+        val reminderTime = if (reminderEnabled) {
+            validateReminderTimeInput() ?: return
+        } else {
+            null
+        }
         if (
             reminderEnabled &&
             ReminderDateRules.isNewPastExplicitDate(
@@ -606,7 +694,7 @@ class EditTaskActivity : AppCompatActivity() {
                     taskDate = taskDate,
                     today = today,
                 ),
-                reminderTime = reminderTime.takeIf { reminderEnabled },
+                reminderTime = reminderTime,
                 recurrence = if (dateRangeEnabled && repeatDaily) {
                     com.wootodo.domain.TaskRecurrence.DAILY
                 } else {
@@ -707,7 +795,7 @@ class EditTaskActivity : AppCompatActivity() {
         endDate,
         reminderSwitch.isChecked,
         reminderDate,
-        reminderTime,
+        parsedReminderTime()?.toString() ?: reminderTimeRawText(),
         repeatDaily,
     ).joinToString("|")
 
@@ -720,7 +808,14 @@ class EditTaskActivity : AppCompatActivity() {
         outState.putString(STATE_END_DATE, endDate.toString())
         outState.putBoolean(STATE_REMINDER_ENABLED, reminderSwitch.isChecked)
         outState.putString(STATE_REMINDER_DATE, reminderDate?.toString())
-        outState.putString(STATE_REMINDER_TIME, reminderTime.toString())
+        outState.putString(
+            STATE_REMINDER_HOUR_TEXT,
+            reminderHourInput.text?.toString().orEmpty(),
+        )
+        outState.putString(
+            STATE_REMINDER_MINUTE_TEXT,
+            reminderMinuteInput.text?.toString().orEmpty(),
+        )
         outState.putBoolean(STATE_REPEAT_DAILY, repeatDaily)
         super.onSaveInstanceState(outState)
     }
@@ -735,6 +830,10 @@ class EditTaskActivity : AppCompatActivity() {
         const val STATE_END_DATE = "editor_end_date"
         const val STATE_REMINDER_ENABLED = "editor_reminder_enabled"
         const val STATE_REMINDER_DATE = "editor_reminder_date"
+        const val STATE_REMINDER_HOUR_TEXT = "editor_reminder_hour_text"
+        const val STATE_REMINDER_MINUTE_TEXT = "editor_reminder_minute_text"
+
+        /** 旧版本只保存规范化时间；保留读取以兼容升级中的恢复状态。 */
         const val STATE_REMINDER_TIME = "editor_reminder_time"
         const val STATE_REPEAT_DAILY = "editor_repeat_daily"
         val dateFormatter: DateTimeFormatter =

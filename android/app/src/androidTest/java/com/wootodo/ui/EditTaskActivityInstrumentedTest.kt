@@ -4,12 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.view.View
-import android.view.ViewGroup
 import android.widget.AutoCompleteTextView
 import android.widget.Button
 import android.widget.DatePicker
 import android.widget.EditText
-import android.widget.TimePicker
+import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.view.isVisible
 import androidx.test.core.app.ActivityScenario
@@ -23,6 +22,8 @@ import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import com.wootodo.R
 import com.wootodo.TestWooTodoApplication
 import com.wootodo.domain.Task
@@ -36,6 +37,7 @@ import org.hamcrest.Matchers.allOf
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -77,13 +79,7 @@ class EditTaskActivityInstrumentedTest {
 
             onIdle()
             scenario.onActivity { activity ->
-                val picker = activity.findViewById<TimePicker>(R.id.reminder_time_picker)
-                val inputs = picker.editTexts().filter { it.isShown }
-                assertEquals(2, inputs.size)
-                inputs[0].requestFocus()
-                inputs[0].setText("10")
-                inputs[1].requestFocus()
-                inputs[1].setText("45")
+                activity.setReminderTimeText("10", "45")
             }
 
             scenario.onActivity { activity ->
@@ -93,6 +89,8 @@ class EditTaskActivityInstrumentedTest {
             onView(withText(android.R.string.ok)).perform(click())
 
             scenario.onActivity { activity ->
+                assertEquals("10", activity.reminderHourText())
+                assertEquals("45", activity.reminderMinuteText())
                 val text = activity.findViewById<Button>(R.id.reminder_date_button).text.toString()
                 assertTrue(text, text.contains(ReminderDateRules.formatDate(future, today)))
                 activity.findViewById<EditText>(R.id.title_input).setText(title)
@@ -119,13 +117,7 @@ class EditTaskActivityInstrumentedTest {
             }
             onIdle()
             scenario.onActivity { activity ->
-                val picker = activity.findViewById<TimePicker>(R.id.reminder_time_picker)
-                val inputs = picker.editTexts().filter { it.isShown }
-                assertEquals(2, inputs.size)
-                inputs[0].requestFocus()
-                inputs[0].setText("10")
-                inputs[1].requestFocus()
-                inputs[1].setText("45")
+                activity.setReminderTimeText("10", "45")
             }
 
             scenario.recreate()
@@ -134,9 +126,51 @@ class EditTaskActivityInstrumentedTest {
 
             scenario.onActivity { activity ->
                 assertTrue(activity.findViewById<SwitchCompat>(R.id.reminder_switch).isChecked)
-                val picker = activity.findViewById<TimePicker>(R.id.reminder_time_picker)
-                assertEquals(10, picker.hour)
-                assertEquals(45, picker.minute)
+                assertEquals("10", activity.reminderHourText())
+                assertEquals("45", activity.reminderMinuteText())
+                assertTrue(
+                    activity.findViewById<TextView>(R.id.reminder_summary).text
+                        .toString()
+                        .contains("10:45"),
+                )
+            }
+        } finally {
+            scenario.close()
+        }
+    }
+
+    @Test
+    fun `旋转后保留未规范化的提醒时间原文`() {
+        val scenario = launch(null)
+        try {
+            awaitReady(scenario)
+            scenario.onActivity { activity ->
+                activity.findViewById<SwitchCompat>(R.id.reminder_switch).performClick()
+                assertEquals(
+                    "小时（0–23）",
+                    activity.findViewById<TextInputLayout>(R.id.reminder_hour_layout).hint.toString(),
+                )
+                assertEquals(
+                    "分钟（0–59）",
+                    activity.findViewById<TextInputLayout>(R.id.reminder_minute_layout).hint.toString(),
+                )
+                activity.setReminderTimeText("9", "5")
+            }
+            onIdle()
+
+            scenario.recreate()
+            awaitReady(scenario)
+            onIdle()
+
+            scenario.onActivity { activity ->
+                assertTrue(activity.findViewById<SwitchCompat>(R.id.reminder_switch).isChecked)
+                assertEquals("9", activity.reminderHourText())
+                assertEquals("5", activity.reminderMinuteText())
+                assertTrue(
+                    activity.findViewById<TextView>(R.id.reminder_summary).text
+                        .toString()
+                        .contains("09:05"),
+                )
             }
         } finally {
             scenario.close()
@@ -155,13 +189,7 @@ class EditTaskActivityInstrumentedTest {
             }
             onIdle()
             scenario.onActivity { activity ->
-                val picker = activity.findViewById<TimePicker>(R.id.reminder_time_picker)
-                val inputs = picker.editTexts().filter { it.isShown }
-                assertEquals(2, inputs.size)
-                inputs[0].requestFocus()
-                inputs[0].setText("10")
-                inputs[1].requestFocus()
-                inputs[1].setText("45")
+                activity.setReminderTimeText("10", "45")
                 activity.findViewById<EditText>(R.id.title_input).setText(title)
                 activity.findViewById<Button>(R.id.save_button).performClick()
             }
@@ -169,6 +197,76 @@ class EditTaskActivityInstrumentedTest {
             val task = awaitTask(title)
             assertEquals(LocalTime.of(10, 45), task.reminderTime)
             assertEquals(today, task.reminderDate)
+        } finally {
+            scenario.close()
+        }
+    }
+
+    @Test
+    fun `非法提醒时间拒绝保存并保留原始输入`() {
+        val title = "非法提醒时间"
+        val scenario = launch(null)
+        try {
+            awaitReady(scenario)
+            scenario.onActivity { activity ->
+                activity.findViewById<SwitchCompat>(R.id.reminder_switch).performClick()
+                assertEquals("09", activity.reminderHourText())
+                assertEquals("00", activity.reminderMinuteText())
+                activity.findViewById<EditText>(R.id.title_input).setText(title)
+            }
+            onIdle()
+
+            scenario.onActivity { activity ->
+                activity.setReminderTimeText("24", "60")
+                activity.findViewById<Button>(R.id.save_button).performClick()
+                assertEquals("24", activity.reminderHourText())
+                assertEquals("60", activity.reminderMinuteText())
+                assertNotNull(
+                    activity.findViewById<TextInputLayout>(R.id.reminder_hour_layout).error,
+                )
+                assertNotNull(
+                    activity.findViewById<TextInputLayout>(R.id.reminder_minute_layout).error,
+                )
+            }
+            onIdle()
+            assertNull(findTask(title))
+
+            scenario.onActivity { activity ->
+                activity.setReminderTimeText("", "45")
+                activity.findViewById<Button>(R.id.save_button).performClick()
+                assertEquals("", activity.reminderHourText())
+                assertEquals("45", activity.reminderMinuteText())
+                assertNotNull(
+                    activity.findViewById<TextInputLayout>(R.id.reminder_hour_layout).error,
+                )
+                assertNull(
+                    activity.findViewById<TextInputLayout>(R.id.reminder_minute_layout).error,
+                )
+            }
+            onIdle()
+            assertNull(findTask(title))
+
+            scenario.onActivity { activity ->
+                activity.setReminderTimeText("", "")
+                activity.findViewById<Button>(R.id.save_button).performClick()
+                assertEquals("", activity.reminderHourText())
+                assertEquals("", activity.reminderMinuteText())
+                assertNotNull(
+                    activity.findViewById<TextInputLayout>(R.id.reminder_hour_layout).error,
+                )
+                assertNotNull(
+                    activity.findViewById<TextInputLayout>(R.id.reminder_minute_layout).error,
+                )
+            }
+            onIdle()
+            assertNull(findTask(title))
+
+            scenario.onActivity { activity ->
+                activity.setReminderTimeText("10", "45")
+                activity.findViewById<Button>(R.id.save_button).performClick()
+            }
+            val task = awaitTask(title)
+            assertEquals(LocalTime.of(10, 45), task.reminderTime)
         } finally {
             scenario.close()
         }
@@ -194,7 +292,12 @@ class EditTaskActivityInstrumentedTest {
             scenario.onActivity { activity ->
                 assertFalse(activity.findViewById<SwitchCompat>(R.id.reminder_switch).isEnabled)
                 assertFalse(activity.findViewById<Button>(R.id.reminder_date_button).isEnabled)
-                assertFalse(activity.findViewById<TimePicker>(R.id.reminder_time_picker).isEnabled)
+                val hourInput = activity.findViewById<TextInputEditText>(R.id.reminder_hour_input)
+                val minuteInput = activity.findViewById<TextInputEditText>(R.id.reminder_minute_input)
+                assertFalse(hourInput.isEnabled)
+                assertFalse(minuteInput.isEnabled)
+                assertEquals("09", hourInput.text.toString())
+                assertEquals("30", minuteInput.text.toString())
                 assertFalse(activity.findViewById<Button>(R.id.save_button).isVisible)
                 assertTrue(activity.findViewById<View>(R.id.settled_notice).isVisible)
             }
@@ -222,6 +325,8 @@ class EditTaskActivityInstrumentedTest {
         try {
             awaitReady(scenario, "旧标题")
             scenario.onActivity { activity ->
+                assertEquals("08", activity.reminderHourText())
+                assertEquals("15", activity.reminderMinuteText())
                 activity.findViewById<EditText>(R.id.title_input).setText(title)
                 activity.findViewById<Button>(R.id.save_button).performClick()
             }
@@ -287,6 +392,21 @@ class EditTaskActivityInstrumentedTest {
         error("unreachable")
     }
 
+    private fun findTask(title: String): Task? = runBlocking {
+        app.taskRepository.allTasks().firstOrNull { it.title == title }
+    }
+
+    private fun EditTaskActivity.setReminderTimeText(hour: String, minute: String) {
+        findViewById<TextInputEditText>(R.id.reminder_hour_input).setText(hour)
+        findViewById<TextInputEditText>(R.id.reminder_minute_input).setText(minute)
+    }
+
+    private fun EditTaskActivity.reminderHourText(): String =
+        findViewById<TextInputEditText>(R.id.reminder_hour_input).text.toString()
+
+    private fun EditTaskActivity.reminderMinuteText(): String =
+        findViewById<TextInputEditText>(R.id.reminder_minute_input).text.toString()
+
     private fun setDate(date: LocalDate): ViewAction = object : ViewAction {
         override fun getConstraints() = allOf(
             isDisplayed(),
@@ -299,15 +419,6 @@ class EditTaskActivityInstrumentedTest {
             val picker = view as DatePicker
             picker.updateDate(date.year, date.monthValue - 1, date.dayOfMonth)
             uiController.loopMainThreadUntilIdle()
-        }
-    }
-
-    private fun ViewGroup.editTexts(): List<EditText> = buildList {
-        for (index in 0 until childCount) {
-            when (val child = getChildAt(index)) {
-                is EditText -> add(child)
-                is ViewGroup -> addAll(child.editTexts())
-            }
         }
     }
 }

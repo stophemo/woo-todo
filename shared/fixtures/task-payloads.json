@@ -17,7 +17,10 @@
     "updatedAt": 1784129400000,
     "reminderTime": "23:10",
     "reminderDate": "2026-07-15",
-    "settledAt": null
+    "settledAt": null,
+    "scheduleVersion": 2,
+    "repeatEveryDays": 7,
+    "alarmEnabled": true
   },
   {
     "protocolVersion": 1,
@@ -35,7 +38,9 @@
     "createdAt": 1784215800000,
     "updatedAt": 1784251800000,
     "reminderTime": null,
-    "settledAt": 1784251800000
+    "settledAt": 1784251800000,
+    "scheduleVersion": 2,
+    "repeatEveryDays": 7
   },
   {
     "protocolVersion": 1,

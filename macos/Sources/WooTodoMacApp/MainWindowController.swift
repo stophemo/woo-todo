@@ -117,7 +117,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func reloadContent() {
-        store.reload()
+        // 打开可见列表前先结算，确保用户升级后首次打开就能看到当前期任务与提醒。
+        store.settleRecurringTasks()
         if navigation.selection == .trash {
             store.reloadTrash()
         } else if navigation.selection == .statistics {

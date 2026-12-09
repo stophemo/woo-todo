@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -18,6 +21,7 @@ import com.wootodo.ui.MainActivity
 object NotificationHelper {
     private const val CHANNEL_ID = "planning_reminder"
     private const val TASK_CHANNEL_ID = "task_reminder"
+    private const val TASK_ALARM_CHANNEL_ID = "task_alarm"
     private const val NOTIFICATION_ID = 2310
 
     fun createChannel(context: Context) {
@@ -38,6 +42,28 @@ object NotificationHelper {
         }
         context.getSystemService(NotificationManager::class.java)
             .createNotificationChannel(taskChannel)
+        createTaskAlarmChannel(context)
+    }
+
+    private fun createTaskAlarmChannel(context: Context) {
+        val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: Settings.System.DEFAULT_ALARM_ALERT_URI
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val alarmChannel = NotificationChannel(
+            TASK_ALARM_CHANNEL_ID,
+            context.getString(R.string.task_alarm_channel_name),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = context.getString(R.string.task_alarm_channel_description)
+            setSound(sound, audioAttributes)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 500, 250, 500)
+        }
+        context.getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(alarmChannel)
     }
 
     fun showPlanningReminder(context: Context, summary: DailyDigestSummary) {
@@ -80,7 +106,12 @@ object NotificationHelper {
      * 投影 occurrence 尚未落库，点击时打开真实锚点任务；没有可用锚点则回到主页，
      * 不能把不存在的虚拟 id 传给编辑页。
      */
-    fun showTaskReminder(context: Context, task: Task, openTaskId: String? = task.id) {
+    fun showTaskReminder(
+        context: Context,
+        task: Task,
+        openTaskId: String? = task.id,
+        isAlarm: Boolean = false,
+    ) {
         if (ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,
@@ -105,14 +136,23 @@ object NotificationHelper {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, TASK_CHANNEL_ID)
+        val notification = NotificationCompat.Builder(
+            context,
+            if (isAlarm) TASK_ALARM_CHANNEL_ID else TASK_CHANNEL_ID,
+        )
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(R.string.task_reminder_title))
             .setContentText(task.title)
             .setContentIntent(contentIntent)
             .setAutoCancel(true)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(
+                if (isAlarm) NotificationCompat.CATEGORY_ALARM
+                else NotificationCompat.CATEGORY_REMINDER,
+            )
+            .setPriority(
+                if (isAlarm) NotificationCompat.PRIORITY_MAX
+                else NotificationCompat.PRIORITY_HIGH,
+            )
             .build()
         NotificationManagerCompat.from(context).notify(notificationId, notification)
     }

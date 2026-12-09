@@ -113,6 +113,38 @@ enum class TaskStatus(val rawValue: String) {
     }
 }
 
+/**
+ * 日程协议版本与重复间隔约束。
+ *
+ * scheduleVersion = 2 表示新日程语义：开始日期必填，endDate 为系列截止日
+ * （重复任务）或空（无限持续）。旧数据保持 null，按旧版规则读取和回写。
+ */
+object TaskScheduleRules {
+    const val VERSION = 2
+    const val DEFAULT_REPEAT_EVERY_DAYS = 1
+    val REPEAT_INTERVAL_OPTIONS = setOf(1, 7)
+
+    fun isNewSchedule(version: Int?): Boolean = version == VERSION
+
+    /** 校验并归一化重复间隔；一次性任务只能是 1 天。 */
+    fun normalizeRepeatEveryDays(recurrence: TaskRecurrence, value: Int?): Int {
+        val normalized = value ?: DEFAULT_REPEAT_EVERY_DAYS
+        require(normalized in REPEAT_INTERVAL_OPTIONS) { "重复间隔只能是 1 或 7 天" }
+        require(recurrence == TaskRecurrence.DAILY || normalized == DEFAULT_REPEAT_EVERY_DAYS) {
+            "一次性任务不能设置多天重复间隔"
+        }
+        return normalized
+    }
+
+    fun validate(scheduleVersion: Int?, repeatEveryDays: Int, alarmEnabled: Boolean, reminderTime: LocalTime?) {
+        require(scheduleVersion == null || scheduleVersion == VERSION) {
+            "不支持的任务日程版本"
+        }
+        require(repeatEveryDays in REPEAT_INTERVAL_OPTIONS) { "重复间隔只能是 1 或 7 天" }
+        require(!alarmEnabled || reminderTime != null) { "开启提醒时必须设置提醒时间" }
+    }
+}
+
 data class Task(
     val id: String,
     val seriesId: String,
@@ -128,6 +160,9 @@ data class Task(
     val reminderDate: LocalDate? = null,
     val reminderTime: LocalTime? = null,
     val recurrence: TaskRecurrence = TaskRecurrence.ONCE,
+    val scheduleVersion: Int? = null,
+    val repeatEveryDays: Int = TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
+    val alarmEnabled: Boolean = false,
 )
 
 /** 本机恢复快照；任务已通过同步删除记录从其他设备移除。 */
@@ -145,4 +180,7 @@ data class TaskDraft(
     val reminderTime: LocalTime? = null,
     val sortOrder: Int? = null,
     val recurrence: TaskRecurrence = TaskRecurrence.ONCE,
+    val scheduleVersion: Int? = null,
+    val repeatEveryDays: Int = TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
+    val alarmEnabled: Boolean = false,
 )

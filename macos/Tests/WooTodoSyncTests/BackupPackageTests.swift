@@ -86,25 +86,28 @@ struct BackupPackageTests {
         #expect(try BackupPackageCodec.open(package, passphrase: vector.password) == snapshot)
     }
 
-    @Test("备份往返保留任务提醒日期与时间")
+    @Test("备份往返保留任务提醒日期、排期和系统闹钟")
     func test备份提醒时间往返() throws {
         let vector = try loadFixture()
         let task = try WireTaskPayload(
             id: "550e8400-e29b-41d4-a716-446655440000",
             seriesId: "550e8400-e29b-41d4-a716-446655440000",
             title: "带提醒任务",
-            timeType: .someday,
-            periodStart: nil,
+            timeType: .day,
+            periodStart: "2026-07-21",
             timezone: "Asia/Shanghai",
             questLine: "main",
             state: .pending,
-            recurrence: .once,
+            recurrence: .repeatRule,
             sortOrder: 0,
             createdAt: 1,
             updatedAt: 1,
             reminderTime: "08:30",
             reminderDate: "2026-07-21",
-            settledAt: nil
+            settledAt: nil,
+            scheduleVersion: 2,
+            repeatEveryDays: 7,
+            alarmEnabled: true
         )
         let snapshot = try BackupSnapshot(
             exportedAt: vector.createdAt,
@@ -124,7 +127,11 @@ struct BackupPackageTests {
         )
         #expect(restored.reminderTime == "08:30")
         #expect(restored.reminderDate == "2026-07-21")
-        #expect(restored.periodStart == nil)
+        #expect(restored.scheduleVersion == 2)
+        #expect(restored.repeatEveryDays == 7)
+        #expect(restored.alarmEnabled == true)
+        #expect(restored.recurrence == .repeatRule)
+        #expect(restored.periodStart == "2026-07-21")
     }
 
     @Test("任务与删除记录不能使用相同实体 ID")

@@ -6,6 +6,7 @@ import com.wootodo.domain.TaskCategories
 import com.wootodo.domain.TaskCategory
 import com.wootodo.domain.TaskDraft
 import com.wootodo.domain.TaskRecurrence
+import com.wootodo.domain.TaskScheduleRules
 import com.wootodo.domain.TaskStatus
 import com.wootodo.reminder.DailyDigestText
 import com.wootodo.reminder.TaskReminderPolicy
@@ -95,6 +96,107 @@ class TaskRepositoryTest {
             runBlocking {
                 repository.create(
                     TaskDraft(title = "只有结束日期", endDate = date),
+                )
+            }
+        }
+        Unit
+    }
+
+    @Test
+    fun `新版日程开始日期必填且结束日期可为空`() = runBlocking {
+        val id = repository.create(
+            TaskDraft(
+                title = "无限日程",
+                startDate = date,
+                endDate = null,
+                scheduleVersion = TaskScheduleRules.VERSION,
+            ),
+        )
+        val task = repository.get(id)!!
+        assertEquals(date, task.startDate)
+        assertNull(task.endDate)
+        assertEquals(TaskScheduleRules.VERSION, task.scheduleVersion)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                repository.create(
+                    TaskDraft(
+                        title = "缺少开始",
+                        startDate = null,
+                        endDate = date,
+                        scheduleVersion = TaskScheduleRules.VERSION,
+                    ),
+                )
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                repository.create(
+                    TaskDraft(
+                        title = "倒置截止",
+                        startDate = date.plusDays(1),
+                        endDate = date,
+                        scheduleVersion = TaskScheduleRules.VERSION,
+                    ),
+                )
+            }
+        }
+        Unit
+    }
+
+    @Test
+    fun `新版日程校验重复间隔与提醒开关`() = runBlocking {
+        val reminderTime = LocalTime.of(9, 0)
+        val id = repository.create(
+            TaskDraft(
+                title = "每周重复",
+                startDate = date,
+                endDate = null,
+                recurrence = TaskRecurrence.DAILY,
+                scheduleVersion = TaskScheduleRules.VERSION,
+                repeatEveryDays = 7,
+                alarmEnabled = true,
+                reminderTime = reminderTime,
+            ),
+        )
+        val task = repository.get(id)!!
+        assertEquals(7, task.repeatEveryDays)
+        assertTrue(task.alarmEnabled)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                repository.create(
+                    TaskDraft(
+                        title = "非法间隔",
+                        startDate = date,
+                        recurrence = TaskRecurrence.DAILY,
+                        scheduleVersion = TaskScheduleRules.VERSION,
+                        repeatEveryDays = 2,
+                    ),
+                )
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                repository.create(
+                    TaskDraft(
+                        title = "提醒缺少时间",
+                        startDate = date,
+                        scheduleVersion = TaskScheduleRules.VERSION,
+                        alarmEnabled = true,
+                    ),
+                )
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                repository.create(
+                    TaskDraft(
+                        title = "一次性多天重复",
+                        startDate = date,
+                        scheduleVersion = TaskScheduleRules.VERSION,
+                        repeatEveryDays = 7,
+                    ),
                 )
             }
         }
@@ -313,7 +415,7 @@ class TaskRepositoryTest {
     }
 
     @Test
-    fun `长日期范围内已完成的每日任务不在明日汇总中复活`() = runBlocking {
+    fun `长日期范围内已完成的每日任务在明日恢复下一期`() = runBlocking {
         val completed = repository.create(
             TaskDraft("检查库存", startDate = date.minusDays(10), endDate = date.plusYears(3), recurrence = TaskRecurrence.DAILY),
         )
@@ -323,8 +425,9 @@ class TaskRepositoryTest {
         )
         for (targetDate in listOf(date.plusDays(1), date.plusDays(2))) {
             val summary = DailyDigestText.summary(repository.previewTasksOn(targetDate), targetDate)
-            assertEquals(listOf("整理报表"), summary.titles)
-            assertEquals(1, summary.count)
+            // 完成本期不结束系列：长区间每日任务会恢复下一期，但不补造中间历史。
+            assertEquals(setOf("检查库存", "整理报表"), summary.titles.toSet())
+            assertEquals(2, summary.count)
         }
     }
 

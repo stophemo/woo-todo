@@ -154,6 +154,57 @@ class ReminderDateRulesTest {
     }
 
     @Test
+    fun `重复任务首期已过仍可使用提前量`() {
+        assertEquals(30, ReminderDateRules.maximumDaysBefore(today, today, repeats = true))
+        assertEquals(30, ReminderDateRules.maximumDaysBefore(today.minusDays(3), today, repeats = true))
+        assertEquals(3, ReminderDateRules.maximumDaysBefore(taskDay, today, repeats = true))
+    }
+
+    @Test
+    fun `只有重复任务的快捷提前量可指向过去首期`() {
+        assertTrue(
+            ReminderDateRules.isRepeatShortcutInPast(
+                repeatEnabled = true,
+                shortcutDays = 1,
+                reminderDate = today.minusDays(1),
+                taskDate = today,
+            ),
+        )
+        assertTrue(
+            ReminderDateRules.isRepeatShortcutInPast(
+                repeatEnabled = true,
+                shortcutDays = 3,
+                reminderDate = today.minusDays(3),
+                taskDate = today,
+            ),
+        )
+        assertFalse(
+            ReminderDateRules.isRepeatShortcutInPast(
+                repeatEnabled = false,
+                shortcutDays = 1,
+                reminderDate = today.minusDays(1),
+                taskDate = today,
+            ),
+        )
+        assertFalse(
+            ReminderDateRules.isRepeatShortcutInPast(
+                repeatEnabled = true,
+                shortcutDays = null,
+                reminderDate = today.minusDays(1),
+                taskDate = today,
+            ),
+        )
+        assertFalse(
+            ReminderDateRules.isRepeatShortcutInPast(
+                repeatEnabled = true,
+                shortcutDays = 2,
+                reminderDate = today.minusDays(1),
+                taskDate = today,
+            ),
+        )
+    }
+
+    @Test
     fun `只有早于今天的显式日期被视为过期`() {
         assertTrue(ReminderDateRules.isPastExplicitDate(today.minusDays(1), today))
         assertFalse(ReminderDateRules.isPastExplicitDate(today, today))

@@ -2,6 +2,7 @@ package com.wootodo.data
 
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskRecurrence
+import com.wootodo.domain.TaskScheduleRules
 import com.wootodo.domain.TaskStatus
 import java.time.LocalDate
 import java.time.LocalTime
@@ -21,6 +22,9 @@ data class TaskEntity(
     val reminderDate: LocalDate? = null,
     val reminderTime: LocalTime? = null,
     val recurrence: TaskRecurrence = TaskRecurrence.ONCE,
+    val scheduleVersion: Int? = null,
+    val repeatEveryDays: Int = TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
+    val alarmEnabled: Boolean = false,
 )
 
 data class TrashedTaskEntity(
@@ -44,4 +48,7 @@ fun TaskEntity.toDomain(): Task =
         reminderDate = reminderDate,
         reminderTime = reminderTime,
         recurrence = recurrence,
+        scheduleVersion = scheduleVersion,
+        repeatEveryDays = repeatEveryDays,
+        alarmEnabled = alarmEnabled,
     )

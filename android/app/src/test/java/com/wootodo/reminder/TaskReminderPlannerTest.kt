@@ -26,7 +26,6 @@ class TaskReminderPlannerTest {
     fun `单日每天重复只投影下一条并保持固定时间`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
 
@@ -44,17 +43,227 @@ class TaskReminderPlannerTest {
     }
 
     @Test
+    fun `已删除真实实例不会排闹钟`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 21),
+            recurrence = TaskRecurrence.DAILY,
+        )
+
+        val alarms = TaskReminderPlanner.plan(
+            tasks = listOf(current),
+            deletedTaskIds = setOf(current.id),
+            now = beforeTrigger,
+            zoneId = zone,
+        )
+
+        assertTrue(alarms.isEmpty())
+    }
+
+    @Test
+    fun `正偏移跨日结算后当前实例仍能排到原提醒时间`() {
+        val anchor = task(
+            startDate = LocalDate.of(2026, 7, 24),
+            reminderDate = LocalDate.of(2026, 7, 25),
+            recurrence = TaskRecurrence.DAILY,
+        )
+        val settleAt = Instant.parse("2026-07-25T02:00:00Z")
+        val settlement = RecurringTaskSettler.settle(
+            listOf(anchor.toEntity()),
+            LocalDate.of(2026, 7, 25),
+            settleAt.toEpochMilli(),
+        )
+        val current = settlement.createdTasks.single()
+        assertEquals(LocalDate.of(2026, 7, 25), current.reminderDate)
+
+        val alarms = TaskReminderPlanner.plan(
+            tasks = (settlement.updatedTasks + current).map { it.toDomain() },
+            now = settleAt,
+            zoneId = zone,
+        )
+
+        assertEquals(
+            Instant.parse("2026-07-25T11:00:00Z"),
+            alarms.single { it.taskId == current.id }.triggerAt,
+        )
+    }
+
+    @Test
+    fun `每周重复按七天投影并保留提前提醒`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 8),
+            reminderDate = LocalDate.of(2026, 7, 5),
+            recurrence = TaskRecurrence.DAILY,
+            repeatEveryDays = 7,
+        )
+        val now = Instant.parse("2026-07-06T10:00:00Z")
+
+        val alarms = TaskReminderPlanner.plan(listOf(current), now = now, zoneId = zone)
+        val nextId = RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 7, 15))
+
+        assertEquals(listOf(current.id, nextId), alarms.map(TaskReminderAlarm::taskId))
+        assertEquals(Instant.parse("2026-07-12T11:00:00Z"), alarms[1].triggerAt)
+    }
+
+    @Test
+    fun `尚未落库的周期投影也携带闹钟开关`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 8),
+            reminderDate = LocalDate.of(2026, 7, 5),
+            recurrence = TaskRecurrence.DAILY,
+            repeatEveryDays = 7,
+        ).copy(alarmEnabled = true)
+        val now = Instant.parse("2026-07-06T10:00:00Z")
+
+        val alarms = TaskReminderPlanner.plan(
+            tasks = listOf(current),
+            now = now,
+            zoneId = zone,
+            exactAlarmAllowed = true,
+        )
+
+        assertEquals(2, alarms.size)
+        assertTrue(alarms.all { it.useAlarmClock })
+    }
+
+    @Test
+    fun `未授予精确闹钟权限时全部降级普通提醒`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 21),
+            recurrence = TaskRecurrence.DAILY,
+        ).copy(alarmEnabled = true)
+
+        val denied = TaskReminderPlanner.plan(
+            tasks = listOf(current),
+            now = beforeTrigger,
+            zoneId = zone,
+            exactAlarmAllowed = false,
+        )
+        val allowed = TaskReminderPlanner.plan(
+            tasks = listOf(current),
+            now = beforeTrigger,
+            zoneId = zone,
+            exactAlarmAllowed = true,
+        )
+
+        assertTrue(denied.isNotEmpty())
+        assertTrue(denied.none { it.useAlarmClock })
+        assertTrue(allowed.all { it.useAlarmClock })
+    }
+
+    @Test
+    fun `未开启闹钟的任务即使有权限也走普通提醒`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 21),
+            recurrence = TaskRecurrence.DAILY,
+        )
+
+        val alarms = TaskReminderPlanner.plan(
+            tasks = listOf(current),
+            now = beforeTrigger,
+            zoneId = zone,
+            exactAlarmAllowed = true,
+        )
+
+        assertTrue(alarms.none { it.useAlarmClock })
+    }
+
+    @Test
+    fun `普通与闹钟开关切换不改变触发时刻且每个 occurrence 只有一条`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 21),
+            reminderDate = LocalDate.of(2026, 7, 21),
+            recurrence = TaskRecurrence.DAILY,
+        )
+        val normal = TaskReminderPlanner.plan(
+            tasks = listOf(current),
+            now = beforeTrigger,
+            zoneId = zone,
+            exactAlarmAllowed = false,
+        )
+        val alarm = TaskReminderPlanner.plan(
+            tasks = listOf(current.copy(alarmEnabled = true)),
+            now = beforeTrigger,
+            zoneId = zone,
+            exactAlarmAllowed = true,
+        )
+
+        assertEquals(normal.map { it.taskId to it.triggerAt }, alarm.map { it.taskId to it.triggerAt })
+        assertEquals(normal.size, normal.map(TaskReminderAlarm::taskId).distinct().size)
+        assertEquals(alarm.size, alarm.map(TaskReminderAlarm::taskId).distinct().size)
+    }
+
+    @Test
+    fun `v2 截止日之后不再投影`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 1, 1),
+            endDate = LocalDate.of(2026, 1, 15),
+            reminderDate = LocalDate.of(2025, 12, 29),
+            recurrence = TaskRecurrence.DAILY,
+            repeatEveryDays = 7,
+        )
+        val now = Instant.parse("2026-01-05T20:00:00Z")
+
+        val alarms = TaskReminderPlanner.plan(listOf(current), now = now, zoneId = zone)
+        val insideCutoff = listOf(
+            RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 1, 8)),
+            RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 1, 15)),
+        )
+        val beyondCutoff = RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 1, 22))
+
+        assertEquals(listOf(current.id) + insideCutoff, alarms.map(TaskReminderAlarm::taskId))
+        assertFalse(alarms.any { it.taskId == beyondCutoff })
+    }
+
+    @Test
+    fun `旧版 daily 结束日等于开始日继续投影`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 21),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = null,
+        )
+
+        val alarms = TaskReminderPlanner.plan(listOf(current), now = beforeTrigger, zoneId = zone)
+
+        assertEquals(
+            listOf(
+                current.id,
+                RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 7, 22)),
+            ),
+            alarms.map(TaskReminderAlarm::taskId),
+        )
+    }
+
+    @Test
+    fun `旧版 daily 结束日晚于开始日作为截止`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 1, 1),
+            endDate = LocalDate.of(2026, 1, 8),
+            reminderDate = LocalDate.of(2026, 1, 1),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = null,
+        )
+        val now = Instant.parse("2026-01-02T10:00:00Z")
+
+        val alarms = TaskReminderPlanner.plan(listOf(current), now = now, zoneId = zone)
+        val beyondCutoff = RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 1, 9))
+
+        assertEquals(
+            listOf(
+                current.id,
+                RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 1, 2)),
+            ),
+            alarms.map(TaskReminderAlarm::taskId),
+        )
+        assertFalse(alarms.any { it.taskId == beyondCutoff })
+    }
+
+    @Test
     fun `已存在下一条真实 occurrence 时不会重复投影`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
-        val next = dailyOccurrence(
-            current,
-            start = LocalDate.of(2026, 7, 22),
-            status = TaskStatus.PENDING,
-        )
+        val next = dailyOccurrence(current, start = LocalDate.of(2026, 7, 22))
 
         val alarms = TaskReminderPlanner.plan(
             tasks = listOf(current, next),
@@ -73,74 +282,11 @@ class TaskReminderPlannerTest {
     }
 
     @Test
-    fun `每日提前提醒跨多条尚未落库的 occurrence`() {
-        val current = task(
-            startDate = LocalDate.of(2026, 7, 24),
-            endDate = LocalDate.of(2026, 7, 24),
-            reminderDate = LocalDate.of(2026, 7, 21),
-            recurrence = TaskRecurrence.DAILY,
-        )
-
-        val alarms = TaskReminderPlanner.plan(listOf(current), now = beforeTrigger, zoneId = zone)
-
-        assertEquals(
-            listOf(
-                current.id,
-                RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 7, 25)),
-            ),
-            alarms.map(TaskReminderAlarm::taskId),
-        )
-        assertEquals(Instant.parse("2026-07-21T11:00:00Z"), alarms[0].triggerAt)
-        assertEquals(Instant.parse("2026-07-22T11:00:00Z"), alarms[1].triggerAt)
-    }
-
-    @Test
-    fun `每日区间内显式提醒日期按持续时间平移到下一条`() {
+    fun `已完成真实下一条覆盖同 id 投影`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 22),
-            reminderDate = LocalDate.of(2026, 7, 22),
             recurrence = TaskRecurrence.DAILY,
-        )
-        val now = Instant.parse("2026-07-22T10:00:00Z")
-        val next = dailyOccurrence(current, start = LocalDate.of(2026, 7, 23))
-
-        assertEquals(LocalDate.of(2026, 7, 24), next.endDate)
-        assertEquals(LocalDate.of(2026, 7, 24), next.reminderDate)
-        assertEquals(
-            listOf(
-                Instant.parse("2026-07-22T11:00:00Z"),
-                Instant.parse("2026-07-24T11:00:00Z"),
-            ),
-            TaskReminderPlanner.plan(listOf(current), now = now, zoneId = zone)
-                .map(TaskReminderAlarm::triggerAt),
-        )
-    }
-
-    @Test
-    fun `已完成的每天重复任务仍投影下一条`() {
-        val current = task(
-            startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
             status = TaskStatus.COMPLETED,
-            recurrence = TaskRecurrence.DAILY,
-        )
-
-        val alarms = TaskReminderPlanner.plan(listOf(current), now = beforeTrigger, zoneId = zone)
-
-        assertEquals(
-            listOf(RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 7, 22))),
-            alarms.map(TaskReminderAlarm::taskId),
-        )
-    }
-
-    @Test
-    fun `已完成或已落库的真实下一条覆盖同 id 投影`() {
-        val current = task(
-            startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
-            status = TaskStatus.COMPLETED,
-            recurrence = TaskRecurrence.DAILY,
         )
         val completedNext = dailyOccurrence(
             current,
@@ -164,24 +310,13 @@ class TaskReminderPlannerTest {
     fun `未来闹钟重复对账仍然幂等`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
         val stored = TaskReminderPlanner.plan(listOf(current), now = beforeTrigger, zoneId = zone)
             .associate { it.taskId to it.triggerMillis }
 
-        val first = TaskReminderPlanner.reconcile(
-            listOf(current),
-            stored,
-            beforeTrigger,
-            zone,
-        )
-        val second = TaskReminderPlanner.reconcile(
-            listOf(current),
-            stored,
-            beforeTrigger,
-            zone,
-        )
+        val first = TaskReminderPlanner.reconcile(listOf(current), stored, beforeTrigger, zone)
+        val second = TaskReminderPlanner.reconcile(listOf(current), stored, beforeTrigger, zone)
 
         assertEquals(first, second)
         assertEquals(emptyList<String>(), first.taskIdsToCancel)
@@ -190,15 +325,37 @@ class TaskReminderPlannerTest {
     }
 
     @Test
+    fun `闹钟开关变化对账时不取消未变化的 generation`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 21),
+            recurrence = TaskRecurrence.DAILY,
+        )
+        val stored = TaskReminderPlanner.plan(listOf(current), now = beforeTrigger, zoneId = zone)
+            .associate { it.taskId to it.triggerMillis }
+        val toggled = current.copy(alarmEnabled = true)
+
+        val result = TaskReminderPlanner.reconcile(
+            tasks = listOf(toggled),
+            storedTriggers = stored,
+            now = beforeTrigger,
+            zoneId = zone,
+            exactAlarmAllowed = true,
+        )
+
+        assertEquals(emptyList<String>(), result.taskIdsToCancel)
+        assertEquals(stored, result.scheduledTriggers)
+        assertTrue(result.alarmsToSet.all { it.useAlarmClock })
+    }
+
+    @Test
     fun `已到点且在迟到窗口内的 generation 不被取消`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
         val tomorrowId = RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 7, 22))
         val currentTrigger = Instant.parse("2026-07-21T11:00:00Z").toEpochMilli()
-        val now = Instant.parse("2026-07-21T12:00:00Z") // 已迟到 1 小时
+        val now = Instant.parse("2026-07-21T12:00:00Z")
 
         val result = TaskReminderPlanner.reconcile(
             tasks = listOf(current),
@@ -217,41 +374,13 @@ class TaskReminderPlannerTest {
     }
 
     @Test
-    fun `跨午夜但仍在迟到窗口内的投影 generation 不被取消`() {
-        val current = task(
-            startDate = LocalDate.of(2026, 7, 24),
-            endDate = LocalDate.of(2026, 7, 24),
-            reminderDate = LocalDate.of(2026, 7, 21),
-            recurrence = TaskRecurrence.DAILY,
-        )
-        val projectedId = RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 7, 25))
-        val projectedTrigger = Instant.parse("2026-07-22T11:00:00Z").toEpochMilli()
-        val now = Instant.parse("2026-07-22T23:00:00Z") // 次日 07:00，迟到 12 小时
-
-        val result = TaskReminderPlanner.reconcile(
-            tasks = listOf(current),
-            storedTriggers = mapOf(projectedId to projectedTrigger),
-            now = now,
-            zoneId = zone,
-        )
-
-        assertEquals(emptyList<String>(), result.taskIdsToCancel)
-        assertEquals(projectedTrigger, result.scheduledTriggers[projectedId])
-        assertEquals(
-            Instant.parse("2026-07-23T11:00:00Z"),
-            result.alarmsToSet.single().triggerAt,
-        )
-    }
-
-    @Test
     fun `超出迟到窗口的 generation 会被取消`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
         val storedTrigger = Instant.parse("2026-07-21T11:00:00Z").toEpochMilli()
-        val now = Instant.parse("2026-07-22T00:00:00Z") // 迟到 13 小时，超过 12 小时窗口
+        val now = Instant.parse("2026-07-22T00:00:00Z")
 
         val result = TaskReminderPlanner.reconcile(
             tasks = listOf(current),
@@ -272,7 +401,6 @@ class TaskReminderPlannerTest {
     fun `变更或未知的 generation 会被取消`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
         val now = Instant.parse("2026-07-21T12:00:00Z")
@@ -299,7 +427,6 @@ class TaskReminderPlannerTest {
     fun `编辑序列提醒日期后旧投影取消并排入新投影`() {
         val before = task(
             startDate = LocalDate.of(2026, 7, 22),
-            endDate = LocalDate.of(2026, 7, 22),
             reminderDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
@@ -308,10 +435,7 @@ class TaskReminderPlannerTest {
             before.id to Instant.parse("2026-07-21T11:00:00Z").toEpochMilli(),
             oldProjectedId to Instant.parse("2026-07-22T11:00:00Z").toEpochMilli(),
         )
-        val edited = before.copy(
-            startDate = LocalDate.of(2026, 7, 24),
-            endDate = LocalDate.of(2026, 7, 24),
-        )
+        val edited = before.copy(startDate = LocalDate.of(2026, 7, 24))
         val newProjectedId = RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 7, 25))
 
         val result = TaskReminderPlanner.reconcile(
@@ -322,10 +446,7 @@ class TaskReminderPlannerTest {
         )
 
         assertEquals(listOf(oldProjectedId), result.taskIdsToCancel)
-        assertEquals(
-            setOf(edited.id, newProjectedId),
-            result.scheduledTriggers.keys,
-        )
+        assertEquals(setOf(edited.id, newProjectedId), result.scheduledTriggers.keys)
         assertEquals(
             Instant.parse("2026-07-22T11:00:00Z"),
             result.scheduledTriggers[newProjectedId]?.let(Instant::ofEpochMilli),
@@ -336,7 +457,6 @@ class TaskReminderPlannerTest {
     fun `关闭提醒后不再投影并取消旧 generation`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 24),
-            endDate = LocalDate.of(2026, 7, 24),
             reminderDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
@@ -359,7 +479,6 @@ class TaskReminderPlannerTest {
     fun `删除下一期 tombstone 后停止投影且不越过删除序列`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 24),
-            endDate = LocalDate.of(2026, 7, 24),
             reminderDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
@@ -380,7 +499,6 @@ class TaskReminderPlannerTest {
     fun `删除锚点后没有真实序列可供投影`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
 
@@ -398,7 +516,6 @@ class TaskReminderPlannerTest {
     fun `提前三天提醒在连续多日不打开应用时逐日接力`() {
         val anchor = task(
             startDate = LocalDate.of(2026, 7, 24),
-            endDate = LocalDate.of(2026, 7, 24),
             reminderDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
@@ -411,12 +528,12 @@ class TaskReminderPlannerTest {
             val scheduled = stored.entries.singleOrNull { it.value == trigger.toEpochMilli() }
             assertNotNull("第 ${day + 1} 天应已排入闹钟", scheduled)
 
-            val resolver = TaskReminderResolver(listOf(anchor), emptySet(), zone)
-            val resolved = resolver.resolveByTrigger(
-                taskId = scheduled!!.key,
-                expectedTriggerMillis = trigger.toEpochMilli(),
-                now = trigger,
-            )
+            val resolved = TaskReminderResolver(listOf(anchor), emptySet(), zone)
+                .resolveByTrigger(
+                    taskId = scheduled!!.key,
+                    expectedTriggerMillis = trigger.toEpochMilli(),
+                    now = trigger,
+                )
             assertNotNull("第 ${day + 1} 天应由 expected trigger 反推出当期", resolved)
             assertEquals(anchor.id, resolved!!.openTaskId)
             assertEquals(day > 0, resolved.isProjected)
@@ -441,10 +558,46 @@ class TaskReminderPlannerTest {
     }
 
     @Test
+    fun `每周正偏移动当前期与投影不会共享提醒日`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 15),
+            reminderDate = LocalDate.of(2026, 7, 18),
+            recurrence = TaskRecurrence.DAILY,
+            repeatEveryDays = 7,
+        )
+        val now = LocalDate.of(2026, 7, 15).atTime(8, 0).atZone(zone).toInstant()
+
+        val alarms = TaskReminderPlanner.plan(listOf(current), now = now, zoneId = zone)
+
+        assertEquals(1, alarms.count { it.triggerAt == LocalDate.of(2026, 7, 18).atTime(19, 0).atZone(zone).toInstant() })
+        assertTrue(alarms.none { it.triggerAt < LocalDate.of(2026, 7, 18).atTime(19, 0).atZone(zone).toInstant() })
+        assertTrue(alarms.any { it.triggerAt == LocalDate.of(2026, 7, 25).atTime(19, 0).atZone(zone).toInstant() })
+    }
+
+    @Test
+    fun `当天已删除不得因投影再次通知`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 15),
+            reminderDate = LocalDate.of(2026, 7, 18),
+            recurrence = TaskRecurrence.DAILY,
+            repeatEveryDays = 7,
+        )
+        val now = LocalDate.of(2026, 7, 18).atTime(8, 0).atZone(zone).toInstant()
+
+        val alarms = TaskReminderPlanner.plan(
+            tasks = listOf(current),
+            now = now,
+            zoneId = zone,
+            deletedTaskIds = setOf(current.id),
+        )
+
+        assertTrue(alarms.none { it.triggerAt == LocalDate.of(2026, 7, 18).atTime(19, 0).atZone(zone).toInstant() })
+    }
+
+    @Test
     fun `提前三天提醒隔天唤醒且不打开应用仍持续接力`() {
         val anchor = task(
             startDate = LocalDate.of(2026, 7, 24),
-            endDate = LocalDate.of(2026, 7, 24),
             reminderDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
@@ -505,7 +658,6 @@ class TaskReminderPlannerTest {
     fun `十年跨度仍按日数除法直接定位最近投影`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
             reminderDate = LocalDate.of(2026, 7, 18),
             recurrence = TaskRecurrence.DAILY,
         )
@@ -525,34 +677,9 @@ class TaskReminderPlannerTest {
     }
 
     @Test
-    fun `每天重复显式提醒晚于实例结束日不排程且取消旧闹钟`() {
-        val current = task(
-            startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 22),
-            reminderDate = LocalDate.of(2026, 7, 23),
-            recurrence = TaskRecurrence.DAILY,
-        )
-        val legacyTrigger = beforeTrigger.plusSeconds(3600).toEpochMilli()
-
-        val planned = TaskReminderPlanner.plan(listOf(current), now = beforeTrigger, zoneId = zone)
-        val reconciled = TaskReminderPlanner.reconcile(
-            tasks = listOf(current),
-            storedTriggers = mapOf(current.id to legacyTrigger),
-            now = beforeTrigger,
-            zoneId = zone,
-        )
-
-        assertTrue(planned.isEmpty())
-        assertEquals(listOf(current.id), reconciled.taskIdsToCancel)
-        assertTrue(reconciled.alarmsToSet.isEmpty())
-        assertTrue(reconciled.scheduledTriggers.isEmpty())
-    }
-
-    @Test
     fun `旧版按任务日期排的闹钟升级后改为显式提醒日期`() {
         val current = task(
             startDate = LocalDate.of(2026, 7, 24),
-            endDate = LocalDate.of(2026, 7, 24),
             reminderDate = LocalDate.of(2026, 7, 21),
             recurrence = TaskRecurrence.DAILY,
         )
@@ -582,10 +709,12 @@ class TaskReminderPlannerTest {
 
     private fun task(
         startDate: LocalDate,
-        endDate: LocalDate,
+        endDate: LocalDate? = null,
         reminderDate: LocalDate? = null,
         status: TaskStatus = TaskStatus.PENDING,
         recurrence: TaskRecurrence = TaskRecurrence.ONCE,
+        scheduleVersion: Int? = 2,
+        repeatEveryDays: Int = 1,
     ): Task = Task(
         id = seriesId,
         seriesId = seriesId,
@@ -601,6 +730,8 @@ class TaskReminderPlannerTest {
         reminderDate = reminderDate,
         reminderTime = LocalTime.of(19, 0),
         recurrence = recurrence,
+        scheduleVersion = scheduleVersion,
+        repeatEveryDays = repeatEveryDays,
     )
 
     private fun Task.toEntity(): TaskEntity = TaskEntity(
@@ -618,6 +749,9 @@ class TaskReminderPlannerTest {
         reminderDate = reminderDate,
         reminderTime = reminderTime,
         recurrence = recurrence,
+        scheduleVersion = scheduleVersion,
+        repeatEveryDays = repeatEveryDays,
+        alarmEnabled = alarmEnabled,
     )
 
     private fun dailyOccurrence(
@@ -629,7 +763,7 @@ class TaskReminderPlannerTest {
         return anchor.copy(
             id = RecurringTaskSettler.occurrenceId(anchor.seriesId, start),
             startDate = start,
-            endDate = anchor.endDate!!.plusDays(shift),
+            endDate = anchor.endDate,
             reminderDate = anchor.reminderDate?.plusDays(shift),
             status = status,
             settledAt = if (status == TaskStatus.PENDING) null else 2,

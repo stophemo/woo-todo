@@ -197,6 +197,114 @@ class TaskDatabaseInstrumentedTest {
     }
 
     @Test
+    fun `版本十五升级会补齐调度字段且保留任务与回收站数据`() = runBlocking {
+        database.close()
+        context.deleteDatabase(DATABASE_NAME)
+        context.openOrCreateDatabase(DATABASE_NAME, Context.MODE_PRIVATE, null).use { legacy ->
+            legacy.execSQL(
+                """
+                CREATE TABLE tasks (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    series_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    time_type TEXT NOT NULL,
+                    target_date TEXT,
+                    quest_line TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'completed', 'pass')),
+                    recurrence TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    settled_at INTEGER,
+                    reminder_time TEXT,
+                    reminder_date TEXT,
+                    deadline_date TEXT
+                )
+                """.trimIndent(),
+            )
+            legacy.execSQL(
+                """
+                CREATE TABLE trash_tasks (
+                    id TEXT NOT NULL PRIMARY KEY,
+                    series_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    time_type TEXT NOT NULL,
+                    target_date TEXT,
+                    quest_line TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    recurrence TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    settled_at INTEGER,
+                    reminder_time TEXT,
+                    reminder_date TEXT,
+                    deadline_date TEXT,
+                    deleted_at INTEGER NOT NULL
+                )
+                """.trimIndent(),
+            )
+            legacy.execSQL(
+                """
+                INSERT INTO tasks (
+                    id, series_id, title, time_type, target_date, quest_line,
+                    status, recurrence, sort_order, created_at, updated_at,
+                    settled_at, reminder_time, reminder_date, deadline_date
+                ) VALUES (
+                    'task-v15-upgrade', 'task-v15-upgrade', '升级前日程', 'day',
+                    '2026-12-10', 'main', 'pending', 'daily', 0, 1000, 1000,
+                    NULL, '09:30', '2026-12-09', '2026-12-20'
+                )
+                """.trimIndent(),
+            )
+            legacy.execSQL(
+                """
+                INSERT INTO trash_tasks (
+                    id, series_id, title, time_type, target_date, quest_line,
+                    status, recurrence, sort_order, created_at, updated_at,
+                    settled_at, reminder_time, reminder_date, deadline_date, deleted_at
+                ) VALUES (
+                    'task-v15-trash', 'task-v15-trash', '升级前回收站日程', 'day',
+                    '2026-12-11', 'main', 'pending', 'once', 0, 1000, 1000,
+                    NULL, '10:15', '2026-12-10', '2026-12-12', 2000
+                )
+                """.trimIndent(),
+            )
+            legacy.version = 15
+        }
+
+        database = TaskDatabase(context)
+        database.writableDatabase
+        val store = SQLiteTaskStore(database)
+
+        val task = requireNotNull(store.getById("task-v15-upgrade"))
+        assertEquals(LocalDate.of(2026, 12, 10), task.startDate)
+        assertEquals(LocalDate.of(2026, 12, 20), task.endDate)
+        assertEquals(LocalTime.of(9, 30), task.reminderTime)
+        assertEquals(LocalDate.of(2026, 12, 9), task.reminderDate)
+        assertNull(task.scheduleVersion)
+        assertEquals(1, task.repeatEveryDays)
+        assertFalse(task.alarmEnabled)
+
+        val trashed = store.getTrash().single()
+        assertEquals(LocalDate.of(2026, 12, 11), trashed.task.startDate)
+        assertEquals(LocalDate.of(2026, 12, 12), trashed.task.endDate)
+        assertNull(trashed.task.scheduleVersion)
+        assertEquals(1, trashed.task.repeatEveryDays)
+        assertFalse(trashed.task.alarmEnabled)
+
+        val restoredId = requireNotNull(
+            store.restoreTrash("task-v15-trash", 3_000) { "task-v15-trash-restored" },
+        )
+        val restored = requireNotNull(store.getById(restoredId))
+        assertEquals(LocalDate.of(2026, 12, 10), restored.reminderDate)
+        assertEquals(LocalTime.of(10, 15), restored.reminderTime)
+        assertNull(restored.scheduleVersion)
+        assertEquals(1, restored.repeatEveryDays)
+        assertFalse(restored.alarmEnabled)
+    }
+
+    @Test
     fun `无日期任务的显式提醒日期可持久化并随回收站恢复`() = runBlocking {
         val store = SQLiteTaskStore(database)
         val reminderDate = LocalDate.of(2026, 7, 22)

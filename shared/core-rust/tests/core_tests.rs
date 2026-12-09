@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
-use chrono::NaiveDate;
+use chrono::{FixedOffset, NaiveDate, TimeZone};
 use rusqlite::Connection;
 use tempfile::tempdir;
 use woo_todo_core::{
     QuestLine, Recurrence, ReminderTime, TaskRepository, TaskState, TimeType, TodoTask,
     WireDisplayConfigurationPayload, WireQuestLine, WireTaskPayload, calculate_statistics,
-    notification_plans, occurrence_id, settle,
+    notification_plans, notification_plans_for_window, occurrence_id, settle,
 };
 
 fn date(value: &str) -> NaiveDate {
@@ -52,24 +52,38 @@ fn settlement_catches_up_and_is_idempotent_across_periods() {
     );
     original.deadline_date = Some(date("2026-07-21"));
     let first = settle(&[original], date("2026-07-24"), 2, &HashSet::new());
-    assert_eq!(first.tasks.len(), 5);
-    assert_eq!(first.changed_task_ids.len(), 4);
-    assert_eq!(first.generated_task_ids.len(), 4);
-    assert!(first.tasks.iter().any(|task| {
-        task.period_start == Some(date("2026-07-24")) && task.state == TaskState::Pending
-    }));
-    assert!(
-        first
-            .tasks
-            .iter()
-            .filter(|task| task.period_start != Some(date("2026-07-20")))
-            .all(|task| task.deadline_date.is_none())
-    );
+    // 旧长区间的 end 是系列截止：截止后不再补造任何周期。
+    assert_eq!(first.tasks.len(), 1);
+    assert_eq!(first.changed_task_ids.len(), 1);
+    assert!(first.generated_task_ids.is_empty());
+    assert_eq!(first.tasks[0].state, TaskState::Pass);
 
     let second = settle(&first.tasks, date("2026-07-24"), 3, &HashSet::new());
     assert_eq!(second.tasks, first.tasks);
     assert!(second.changed_task_ids.is_empty());
     assert!(second.generated_task_ids.is_empty());
+}
+
+#[test]
+fn legacy_daily_single_day_deadline_is_an_infinite_series() {
+    let mut original = task(
+        "00000000-0000-4000-8000-000000000097",
+        "2026-07-20",
+        true,
+        1,
+    );
+    original.deadline_date = Some(date("2026-07-20"));
+
+    let result = settle(&[original], date("2026-07-22"), 2, &HashSet::new());
+    assert_eq!(result.changed_task_ids.len(), 1);
+    assert_eq!(result.generated_task_ids.len(), 1);
+    let generated = result
+        .tasks
+        .iter()
+        .find(|task| task.period_start == Some(date("2026-07-22")))
+        .expect("旧 daily 单日截止应继续生成当前一期");
+    assert_eq!(generated.deadline_date, None);
+    assert_eq!(generated.state, TaskState::Pending);
 }
 
 #[test]
@@ -167,7 +181,14 @@ fn settlement_preserves_reminder_lead_days_across_periods() {
         1,
     );
     daily.reminder_date = Some(date("2026-07-19"));
-    let result = settle(&[daily], date("2026-07-22"), 2, &HashSet::new());
+    let result = settle(
+        &[daily],
+        date("2026-07-22"),
+        1_784_678_400_000,
+        &HashSet::new(),
+    );
+    // 真实时钟下首次结算也只补当前一期，不补 7 月 21 日的历史实例。
+    assert_eq!(result.generated_task_ids.len(), 1);
     assert!(result.tasks.iter().any(|task| {
         task.period_start == Some(date("2026-07-22"))
             && task.reminder_date == Some(date("2026-07-21"))
@@ -183,18 +204,483 @@ fn settlement_preserves_reminder_lead_days_across_periods() {
     monthly.period_start = Some(date("2026-01-01"));
     monthly.reminder_date = Some(date("2025-12-30"));
     let result = settle(&[monthly], date("2026-03-02"), 2, &HashSet::new());
-    let february = result
-        .tasks
-        .iter()
-        .find(|task| task.period_start == Some(date("2026-02-01")))
-        .expect("应生成二月任务");
-    assert_eq!(february.reminder_date, Some(date("2026-01-30")));
+    assert!(
+        result
+            .tasks
+            .iter()
+            .all(|task| task.period_start != Some(date("2026-02-01")))
+    );
     let march = result
         .tasks
         .iter()
         .find(|task| task.period_start == Some(date("2026-03-01")))
         .expect("应生成三月任务");
     assert_eq!(march.reminder_date, Some(date("2026-02-27")));
+}
+
+#[test]
+fn settlement_keeps_positive_first_reminder_across_periods() {
+    let mut weekly = task(
+        "00000000-0000-4000-8000-000000000016",
+        "2026-07-08",
+        true,
+        1,
+    );
+    weekly.schedule_version = Some(2);
+    weekly.repeat_every_days = 7;
+    weekly.reminder_date = Some(date("2026-07-11"));
+    let result = settle(&[weekly], date("2026-07-15"), 2, &HashSet::new());
+    let current = result
+        .tasks
+        .iter()
+        .find(|task| task.period_start == Some(date("2026-07-15")))
+        .expect("应生成当前周任务");
+    assert_eq!(current.reminder_date, Some(date("2026-07-18")));
+
+    let mut daily = task(
+        "00000000-0000-4000-8000-000000000017",
+        "2026-07-20",
+        true,
+        1,
+    );
+    daily.schedule_version = Some(2);
+    daily.repeat_every_days = 1;
+    daily.reminder_date = Some(date("2026-07-25"));
+    let first = settle(&[daily], date("2026-07-22"), 2, &HashSet::new());
+    assert!(first.tasks.iter().any(|task| {
+        task.period_start == Some(date("2026-07-22"))
+            && task.reminder_date == Some(date("2026-07-25"))
+    }));
+    let second = settle(&first.tasks, date("2026-07-26"), 3, &HashSet::new());
+    assert!(second.tasks.iter().any(|task| {
+        task.period_start == Some(date("2026-07-26"))
+            && task.reminder_date == Some(date("2026-07-26"))
+    }));
+}
+
+#[test]
+fn notification_window_deduplicates_positive_reminder_days() {
+    let mut daily = task(
+        "00000000-0000-4000-8000-000000000018",
+        "2026-07-20",
+        true,
+        1,
+    );
+    daily.schedule_version = Some(2);
+    daily.repeat_every_days = 1;
+    daily.reminder_date = Some(date("2026-07-25"));
+    let plans = notification_plans_for_window(&[daily], date("2026-07-22"), 5, &HashSet::new());
+    assert_eq!(
+        plans
+            .iter()
+            .map(|plan| plan.fire_date.as_str())
+            .collect::<Vec<_>>(),
+        vec!["2026-07-25", "2026-07-26", "2026-07-27"]
+    );
+}
+
+#[test]
+fn settlement_stops_series_when_latest_occurrence_became_once() {
+    let mut original = task(
+        "00000000-0000-4000-8000-000000000301",
+        "2026-07-01",
+        true,
+        1,
+    );
+    original.schedule_version = Some(2);
+    original.repeat_every_days = 7;
+    original.updated_at = 1;
+
+    // 最新一期 7/8 被用户改成 once，结算不能从更早的 7/1 复活序列。
+    let mut converted = original.clone();
+    converted.id = occurrence_id(&original.series_id, TimeType::Day, date("2026-07-08"));
+    converted.period_start = Some(date("2026-07-08"));
+    converted.recurrence = Recurrence::Once;
+    converted.repeat_every_days = 1;
+    converted.updated_at = 100;
+    let first = settle(
+        &[original.clone(), converted.clone()],
+        date("2026-08-20"),
+        1_000,
+        &HashSet::new(),
+    );
+    assert!(first.generated_task_ids.is_empty());
+    assert!(
+        first
+            .tasks
+            .iter()
+            .all(|task| task.period_start <= Some(date("2026-07-08")))
+    );
+    assert_eq!(
+        first
+            .tasks
+            .iter()
+            .find(|task| task.id == original.id)
+            .expect("旧实例仍存在")
+            .state,
+        TaskState::Pass
+    );
+    assert_eq!(
+        first
+            .tasks
+            .iter()
+            .find(|task| task.id == converted.id)
+            .expect("once 实例仍存在")
+            .state,
+        TaskState::Pending
+    );
+    let second = settle(&first.tasks, date("2026-08-20"), 1_001, &HashSet::new());
+    assert_eq!(second.tasks, first.tasks);
+    assert!(second.changed_task_ids.is_empty());
+
+    // 即使用户把 once 日期提前到 7/5，只要它是最后修改的实例，也不能复活。
+    let mut moved = converted.clone();
+    moved.period_start = Some(date("2026-07-05"));
+    moved.id = occurrence_id(&original.series_id, TimeType::Day, date("2026-07-05"));
+    let mut newer_repeat = original.clone();
+    newer_repeat.id = occurrence_id(&original.series_id, TimeType::Day, date("2026-07-08"));
+    newer_repeat.period_start = Some(date("2026-07-08"));
+    newer_repeat.updated_at = 2;
+    moved.updated_at = 200;
+    let result = settle(
+        &[original, moved, newer_repeat],
+        date("2026-08-20"),
+        2_000,
+        &HashSet::new(),
+    );
+    assert!(result.generated_task_ids.is_empty());
+    assert!(
+        result
+            .tasks
+            .iter()
+            .all(|task| task.period_start <= Some(date("2026-07-08")))
+    );
+    assert!(
+        result
+            .tasks
+            .iter()
+            .filter(|task| task.period_start <= Some(date("2026-07-08")))
+            .all(
+                |task| task.state != TaskState::Pending && task.settled_at.is_some()
+                    || task.state == TaskState::Pending && task.recurrence == Recurrence::Once
+            )
+    );
+    // 自动 pass 会抬高旧实例 updatedAt；重跑仍必须保持关闭。
+    let rerun = settle(&result.tasks, date("2026-08-20"), 2_001, &HashSet::new());
+    assert_eq!(rerun.tasks, result.tasks);
+    assert!(rerun.changed_task_ids.is_empty());
+    assert!(rerun.generated_task_ids.is_empty());
+}
+
+#[test]
+fn settlement_stops_series_when_latest_occurrence_lost_its_date() {
+    let mut original = task(
+        "00000000-0000-4000-8000-000000000307",
+        "2026-07-01",
+        true,
+        1,
+    );
+    original.schedule_version = Some(2);
+    original.repeat_every_days = 7;
+    original.updated_at = 1;
+
+    // 最新一期被用户改成 someday（无日期），它不在 repeat 分组里，
+    // 但同样必须终止序列，不能从更早的 7/1 复活。
+    let mut converted = original.clone();
+    converted.id = "00000000-0000-4000-8000-000000000308".to_owned();
+    converted.time_type = TimeType::Someday;
+    converted.period_start = None;
+    converted.deadline_date = None;
+    converted.recurrence = Recurrence::Once;
+    converted.schedule_version = None;
+    converted.repeat_every_days = 1;
+    converted.updated_at = 100;
+
+    let first = settle(
+        &[original.clone(), converted.clone()],
+        date("2026-08-20"),
+        1_000,
+        &HashSet::new(),
+    );
+    assert!(first.generated_task_ids.is_empty());
+    assert_eq!(first.tasks.len(), 2);
+    assert_eq!(
+        first
+            .tasks
+            .iter()
+            .find(|task| task.id == original.id)
+            .expect("旧实例仍存在")
+            .state,
+        TaskState::Pass
+    );
+    assert_eq!(
+        first
+            .tasks
+            .iter()
+            .find(|task| task.id == converted.id)
+            .expect("无日期实例仍存在")
+            .state,
+        TaskState::Pending
+    );
+
+    let again = settle(&first.tasks, date("2026-08-20"), 1_001, &HashSet::new());
+    assert_eq!(again.tasks, first.tasks);
+    assert!(again.changed_task_ids.is_empty());
+    assert!(again.generated_task_ids.is_empty());
+}
+
+#[test]
+fn settlement_passes_at_occurrence_window_end_and_keeps_updated_at_monotonic() {
+    let offset = FixedOffset::east_opt(8 * 60 * 60).expect("UTC+8 必须有效");
+    let millis = |value: &str| {
+        offset
+            .from_local_datetime(&date(value).and_hms_opt(0, 0, 0).expect("测试时间应有效"))
+            .single()
+            .expect("测试时间应可转换")
+            .timestamp_millis()
+    };
+    let mut older = task(
+        "00000000-0000-4000-8000-000000000302",
+        "2026-07-01",
+        true,
+        1,
+    );
+    older.schedule_version = Some(2);
+    older.repeat_every_days = 7;
+    older.updated_at = millis("2026-07-10");
+    let mut latest = older.clone();
+    latest.id = occurrence_id(&older.series_id, TimeType::Day, date("2026-07-08"));
+    latest.period_start = Some(date("2026-07-08"));
+    latest.updated_at = millis("2026-07-11");
+
+    let result = settle(
+        &[older.clone(), latest.clone()],
+        date("2026-07-20"),
+        50,
+        &HashSet::new(),
+    );
+    let passed_older = result
+        .tasks
+        .iter()
+        .find(|task| task.id == older.id)
+        .unwrap();
+    let passed_latest = result
+        .tasks
+        .iter()
+        .find(|task| task.id == latest.id)
+        .unwrap();
+    assert_eq!(passed_older.state, TaskState::Pass);
+    assert_eq!(passed_older.settled_at, Some(millis("2026-07-07")));
+    // 自动 pass 的 updatedAt 不能回退到窗口结束日之前。
+    assert_eq!(passed_older.updated_at, millis("2026-07-10"));
+    assert_eq!(passed_latest.state, TaskState::Pass);
+    assert_eq!(passed_latest.settled_at, Some(millis("2026-07-14")));
+    assert_eq!(passed_latest.updated_at, millis("2026-07-14"));
+    let generated = result
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("应生成当前一期");
+    assert_eq!(generated.period_start, Some(date("2026-07-15")));
+
+    let again = settle(&result.tasks, date("2026-07-20"), 51, &HashSet::new());
+    assert_eq!(again.tasks, result.tasks);
+    assert!(again.changed_task_ids.is_empty());
+    assert!(again.generated_task_ids.is_empty());
+}
+
+#[test]
+fn settlement_does_not_backfill_current_occurrence_after_same_day_completion() {
+    let mut completed = task(
+        "00000000-0000-4000-8000-000000000303",
+        "2026-07-20",
+        true,
+        1,
+    );
+    completed.schedule_version = Some(2);
+    completed.repeat_every_days = 1;
+    completed.state = TaskState::Completed;
+    let offset = FixedOffset::east_opt(8 * 60 * 60).expect("UTC+8 必须有效");
+    let completed_at = offset
+        .from_local_datetime(
+            &date("2026-07-20")
+                .and_hms_opt(12, 0, 0)
+                .expect("测试时间应有效"),
+        )
+        .single()
+        .expect("测试时间应可转换")
+        .timestamp_millis();
+    completed.settled_at = Some(completed_at);
+    completed.updated_at = completed_at;
+
+    let same_day = settle(
+        std::slice::from_ref(&completed),
+        date("2026-07-20"),
+        completed_at + 1,
+        &HashSet::new(),
+    );
+    assert!(same_day.generated_task_ids.is_empty());
+    assert_eq!(same_day.tasks, vec![completed.clone()]);
+    let again = settle(
+        &same_day.tasks,
+        date("2026-07-20"),
+        completed_at + 2,
+        &HashSet::new(),
+    );
+    assert_eq!(again.tasks, same_day.tasks);
+
+    let next_day = settle(
+        &same_day.tasks,
+        date("2026-07-21"),
+        completed_at + 3,
+        &HashSet::new(),
+    );
+    assert_eq!(next_day.generated_task_ids.len(), 1);
+    assert!(
+        next_day
+            .tasks
+            .iter()
+            .any(|task| task.period_start == Some(date("2026-07-21"))
+                && task.state == TaskState::Pending)
+    );
+    assert!(
+        next_day
+            .tasks
+            .iter()
+            .filter(|task| task.period_start == Some(date("2026-07-20")))
+            .count()
+            == 1
+    );
+}
+
+#[test]
+fn notification_window_projects_daily_and_weekly_occurrences() {
+    let mut daily = task(
+        "00000000-0000-4000-8000-000000000304",
+        "2026-07-20",
+        true,
+        1,
+    );
+    daily.schedule_version = Some(2);
+    daily.repeat_every_days = 1;
+    let plans =
+        notification_plans_for_window(&[daily.clone()], date("2026-07-20"), 3, &HashSet::new());
+    assert_eq!(
+        plans
+            .iter()
+            .map(|plan| plan.fire_date.as_str())
+            .collect::<Vec<_>>(),
+        vec!["2026-07-20", "2026-07-21", "2026-07-22", "2026-07-23"]
+    );
+    assert!(plans.iter().all(|plan| plan.fire_time == "09:30"));
+
+    let mut weekly = task(
+        "00000000-0000-4000-8000-000000000305",
+        "2026-07-20",
+        true,
+        1,
+    );
+    weekly.schedule_version = Some(2);
+    weekly.repeat_every_days = 7;
+    let plans = notification_plans_for_window(&[weekly], date("2026-07-20"), 14, &HashSet::new());
+    assert_eq!(
+        plans
+            .iter()
+            .map(|plan| plan.fire_date.as_str())
+            .collect::<Vec<_>>(),
+        vec!["2026-07-20", "2026-07-27", "2026-08-03"]
+    );
+
+    let blocked = notification_plans_for_window(
+        &[daily.clone()],
+        date("2026-07-20"),
+        3,
+        &HashSet::from([occurrence_id(
+            &daily.series_id,
+            TimeType::Day,
+            date("2026-07-21"),
+        )]),
+    );
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].fire_date, "2026-07-20");
+}
+
+#[test]
+fn notification_window_stops_after_latest_occurrence_lost_its_date() {
+    let mut original = task(
+        "00000000-0000-4000-8000-000000000309",
+        "2026-07-20",
+        true,
+        1,
+    );
+    original.schedule_version = Some(2);
+    original.repeat_every_days = 7;
+    original.updated_at = 1;
+
+    let mut converted = original.clone();
+    converted.id = "00000000-0000-4000-8000-000000000310".to_owned();
+    converted.time_type = TimeType::Someday;
+    converted.period_start = None;
+    converted.deadline_date = None;
+    converted.recurrence = Recurrence::Once;
+    converted.schedule_version = None;
+    converted.repeat_every_days = 1;
+    converted.reminder_date = None;
+    converted.updated_at = 100;
+
+    let plans = notification_plans_for_window(
+        &[original.clone(), converted.clone()],
+        date("2026-07-20"),
+        30,
+        &HashSet::new(),
+    );
+    // 只保留已存在的 7/20 当期计划，不再投影 7/27、8/3 等未来周期。
+    assert_eq!(
+        plans
+            .iter()
+            .map(|plan| plan.fire_date.as_str())
+            .collect::<Vec<_>>(),
+        vec!["2026-07-20"]
+    );
+
+    // 结算自动 pass 会抬高旧实例 updatedAt，通知重算仍应保持关闭。
+    let settled = settle(
+        &[original, converted],
+        date("2026-08-20"),
+        1_000,
+        &HashSet::new(),
+    );
+    let plans =
+        notification_plans_for_window(&settled.tasks, date("2026-08-20"), 30, &HashSet::new());
+    assert!(plans.is_empty());
+}
+
+#[test]
+fn wire_round_trips_legacy_task_without_schedule_fields() {
+    let fixtures = include_str!("../../fixtures/task-validation-cases.json");
+    let value: serde_json::Value = serde_json::from_str(fixtures).expect("fixture 应为 JSON");
+    let payload = value["valid"]
+        .as_array()
+        .expect("valid 应为数组")
+        .iter()
+        .find(|entry| entry["name"] == "旧排期缺失 scheduleVersion 仍可导入")
+        .expect("缺少旧排期 fixture")["payload"]
+        .clone();
+    let wire: WireTaskPayload = serde_json::from_value(payload).expect("旧正文应可读取");
+    let task = wire.clone().into_task().expect("旧正文应可转成任务");
+    assert_eq!(task.schedule_version, None);
+    assert_eq!(task.repeat_every_days, 1);
+    assert!(!task.alarm_enabled);
+    let round_tripped = WireTaskPayload::from_task(&task).expect("旧任务应可导出");
+    assert_eq!(round_tripped.schedule_version, None);
+    assert_eq!(round_tripped.repeat_every_days, 1);
+    assert!(!round_tripped.alarm_enabled);
+    assert_eq!(round_tripped.period_start, wire.period_start);
+    assert_eq!(round_tripped.deadline_date, wire.deadline_date);
+    assert_eq!(
+        serde_json::to_value(&round_tripped).expect("导出正文应可序列化"),
+        serde_json::to_value(&wire).expect("原始正文应可序列化")
+    );
 }
 
 #[test]
@@ -219,11 +705,11 @@ fn repository_round_trips_and_settles_idempotently() {
     let first = repository
         .settle_expired(date("2026-07-24"), 2)
         .expect("应结算任务");
-    assert_eq!(first.tasks.len(), 3);
+    assert_eq!(first.tasks.len(), 2);
     drop(repository);
 
     let mut reopened = TaskRepository::open(&database).expect("应重新打开数据库");
-    assert_eq!(reopened.fetch_all().unwrap().len(), 3);
+    assert_eq!(reopened.fetch_all().unwrap().len(), 2);
     let second = reopened
         .settle_expired(date("2026-07-24"), 3)
         .expect("重复结算应成功");
@@ -366,7 +852,7 @@ fn repository_migrates_v1_database_without_losing_tasks() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[test]
@@ -432,7 +918,52 @@ fn repository_rebuilds_legacy_table_that_forbids_someday_reminders() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
+}
+
+#[test]
+fn repository_rebuild_preserves_schedule_fields() {
+    let directory = tempdir().expect("应创建临时目录");
+    let database = directory.path().join("legacy-v5-rebuild.sqlite3");
+    let connection = Connection::open(&database).expect("应创建旧数据库");
+    connection
+        .execute_batch(
+            r#"
+            CREATE TABLE tasks(
+              id TEXT NOT NULL PRIMARY KEY, series_id TEXT NOT NULL, title TEXT NOT NULL,
+              time_type TEXT NOT NULL, period_start TEXT, quest_line TEXT NOT NULL,
+              status TEXT NOT NULL, recurrence TEXT NOT NULL,
+              schedule_version INTEGER, repeat_every_days INTEGER NOT NULL DEFAULT 1,
+              alarm_enabled INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL,
+              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, settled_at INTEGER,
+              reminder_time TEXT, reminder_date TEXT, deadline_date TEXT,
+              CHECK((time_type = 'someday' AND period_start IS NULL AND recurrence = 'once' AND reminder_time IS NULL)
+                 OR (time_type != 'someday' AND period_start IS NOT NULL))
+            );
+            CREATE TABLE deleted_tasks(
+              id TEXT NOT NULL PRIMARY KEY, deleted_at INTEGER NOT NULL
+            );
+            INSERT INTO tasks VALUES(
+              '00000000-0000-4000-8000-000000000208',
+              '00000000-0000-4000-8000-000000000208',
+              '新字段周期', 'day', '2026-07-28', 'main', 'pending', 'repeat',
+              2, 7, 1, 0, 1, 1, NULL, '09:30', '2026-07-27', '2026-08-31'
+            );
+            PRAGMA user_version = 4;
+            "#,
+        )
+        .expect("应写入旧数据库");
+    drop(connection);
+
+    let repository = TaskRepository::open(&database).expect("应迁移旧数据库");
+    let restored = repository
+        .find("00000000-0000-4000-8000-000000000208")
+        .unwrap()
+        .expect("旧任务应保留");
+    assert_eq!(restored.schedule_version, Some(2));
+    assert_eq!(restored.repeat_every_days, 7);
+    assert!(restored.alarm_enabled);
+    assert_eq!(restored.deadline_date, Some(date("2026-08-31")));
 }
 
 #[test]
@@ -882,4 +1413,401 @@ fn 显示配置拒绝重复或超限的分类定义() {
     );
     assert!(WireQuestLine::new("a", "", 0).is_err());
     assert!(WireQuestLine::new("a", "一二三四五六七八九十一二三", 0).is_err());
+}
+
+#[test]
+fn settlement_v2_seven_day_repeat_only_generates_current_occurrence() {
+    let mut original = task(
+        "00000000-0000-4000-8000-000000000201",
+        "2026-07-01",
+        true,
+        1,
+    );
+    original.schedule_version = Some(2);
+    original.repeat_every_days = 7;
+    original.alarm_enabled = true;
+
+    let first = settle(&[original], date("2026-07-20"), 2, &HashSet::new());
+    assert_eq!(first.generated_task_ids.len(), 1);
+    let generated = first
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("应生成当前周期");
+    assert_eq!(generated.period_start, Some(date("2026-07-15")));
+    assert_eq!(generated.schedule_version, Some(2));
+    assert_eq!(generated.repeat_every_days, 7);
+    assert!(generated.alarm_enabled);
+    assert!(first.tasks.iter().all(|task| {
+        task.period_start != Some(date("2026-07-08"))
+            && task.period_start != Some(date("2026-07-22"))
+    }));
+
+    let second = settle(&first.tasks, date("2026-07-20"), 3, &HashSet::new());
+    assert_eq!(second.tasks, first.tasks);
+    assert!(second.changed_task_ids.is_empty());
+    assert!(second.generated_task_ids.is_empty());
+}
+
+#[test]
+fn settlement_v2_completed_occurrence_keeps_series_phase() {
+    let mut original = task(
+        "00000000-0000-4000-8000-000000000204",
+        "2026-07-01",
+        true,
+        1,
+    );
+    original.schedule_version = Some(2);
+    original.repeat_every_days = 7;
+    original.state = TaskState::Completed;
+    let offset = FixedOffset::east_opt(8 * 60 * 60).expect("UTC+8 必须有效");
+    let settled_at = offset
+        .from_local_datetime(
+            &date("2026-07-03")
+                .and_hms_opt(12, 0, 0)
+                .expect("测试时间应有效"),
+        )
+        .single()
+        .expect("测试时间应可转换")
+        .timestamp_millis();
+    original.settled_at = Some(settled_at);
+    original.updated_at = settled_at;
+
+    // 完成日 7/3 尚未到下一期 7/8，参考日 7/5 不应预生成未来任务。
+    let early = settle(
+        std::slice::from_ref(&original),
+        date("2026-07-05"),
+        settled_at + 1,
+        &HashSet::new(),
+    );
+    assert!(early.generated_task_ids.is_empty());
+    assert_eq!(early.tasks, vec![original.clone()]);
+
+    // 完成日 7/3 不在 7/1 起每 7 天的相位上，下一期仍应是 7/8。
+    let first = settle(
+        std::slice::from_ref(&original),
+        date("2026-07-10"),
+        settled_at + 2,
+        &HashSet::new(),
+    );
+    let generated = first
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("应生成下一期");
+    assert_eq!(generated.period_start, Some(date("2026-07-08")));
+    assert_eq!(generated.repeat_every_days, 7);
+    assert!(first.tasks.iter().all(|task| {
+        task.period_start != Some(date("2026-07-10"))
+            && task.period_start != Some(date("2026-07-15"))
+    }));
+
+    let second = settle(
+        &first.tasks,
+        date("2026-07-10"),
+        settled_at + 3,
+        &HashSet::new(),
+    );
+    assert_eq!(second.tasks, first.tasks);
+    assert!(second.generated_task_ids.is_empty());
+
+    // 下一周期继续沿 7/1 的相位推进到 7/15。
+    let third = settle(
+        &first.tasks,
+        date("2026-07-15"),
+        settled_at + 4,
+        &HashSet::new(),
+    );
+    let current = third
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("应生成当前期");
+    assert_eq!(current.period_start, Some(date("2026-07-15")));
+    assert!(third.tasks.iter().all(|task| {
+        task.period_start != Some(date("2026-07-22"))
+            && task.period_start != Some(date("2026-07-08"))
+            || task.state != TaskState::Pending
+    }));
+}
+
+#[test]
+fn settlement_v2_deadline_is_inclusive_and_stops_the_series() {
+    let mut original = task(
+        "00000000-0000-4000-8000-000000000202",
+        "2026-07-01",
+        true,
+        1,
+    );
+    original.schedule_version = Some(2);
+    original.repeat_every_days = 7;
+    original.deadline_date = Some(date("2026-07-18"));
+    original.state = TaskState::Completed;
+    original.settled_at = Some(1_783_324_800_000);
+    original.updated_at = 1_783_324_800_000;
+
+    let first = settle(
+        &[original],
+        date("2026-07-18"),
+        1_784_332_800_000,
+        &HashSet::new(),
+    );
+    let generated = first
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("截止日当天仍应生成周期");
+    assert_eq!(generated.period_start, Some(date("2026-07-15")));
+    assert_eq!(generated.deadline_date, Some(date("2026-07-18")));
+    assert!(woo_todo_core::is_active_on(generated, date("2026-07-15")));
+    assert!(woo_todo_core::is_active_on(generated, date("2026-07-18")));
+
+    let second = settle(
+        &first.tasks,
+        date("2026-07-22"),
+        1_784_678_400_000,
+        &HashSet::new(),
+    );
+    assert!(second.generated_task_ids.is_empty());
+    assert!(second.tasks.iter().all(|task| {
+        task.period_start != Some(date("2026-07-22"))
+            && task.period_start != Some(date("2026-07-29"))
+    }));
+}
+
+#[test]
+fn settlement_marks_only_existing_old_occurrences_as_pass() {
+    let mut latest = task(
+        "00000000-0000-4000-8000-000000000203",
+        "2026-07-20",
+        true,
+        1,
+    );
+    latest.repeat_every_days = 7;
+    latest.schedule_version = Some(2);
+    let mut older = latest.clone();
+    older.id = "00000000-0000-4000-8000-000000000204".to_owned();
+    let older_id = older.id.clone();
+    older.series_id = latest.series_id.clone();
+    older.period_start = Some(date("2026-07-13"));
+    older.updated_at = 0;
+
+    let result = settle(&[older, latest], date("2026-07-20"), 2, &HashSet::new());
+    assert_eq!(result.changed_task_ids.len(), 1);
+    assert!(result.changed_task_ids.contains(&older_id));
+    assert!(
+        result
+            .tasks
+            .iter()
+            .all(|task| task.id != older_id || task.state == TaskState::Pass)
+    );
+    assert!(result.generated_task_ids.is_empty());
+}
+
+#[test]
+fn settlement_does_not_cross_deleted_intermediate_occurrence() {
+    let original = task(
+        "00000000-0000-4000-8000-000000000205",
+        "2026-07-01",
+        true,
+        1,
+    );
+    let deleted = occurrence_id(&original.series_id, TimeType::Day, date("2026-07-20"));
+    let reserved = HashSet::from([deleted]);
+    let result = settle(&[original], date("2026-07-22"), 2, &reserved);
+    assert!(result.generated_task_ids.is_empty());
+    assert!(result.tasks.iter().all(|task| {
+        task.period_start != Some(date("2026-07-21"))
+            && task.period_start != Some(date("2026-07-22"))
+    }));
+}
+
+#[test]
+fn settlement_deleted_recurring_occurrence_blocks_series_across_multiple_periods() {
+    let mut original = task(
+        "00000000-0000-4000-8000-000000000306",
+        "2026-07-01",
+        true,
+        1,
+    );
+    original.schedule_version = Some(2);
+    original.repeat_every_days = 7;
+    // 用户取消了 7/15 这一期；之后跨过多个周期结算，不得补造它或跨过它复活序列。
+    let deleted = occurrence_id(&original.series_id, TimeType::Day, date("2026-07-15"));
+    let reserved = HashSet::from([deleted.clone()]);
+    let first = settle(
+        std::slice::from_ref(&original),
+        date("2026-09-30"),
+        2,
+        &reserved,
+    );
+    assert!(first.generated_task_ids.is_empty());
+    assert_eq!(first.tasks.len(), 1);
+    // 旧实例可按窗口结束日自动 pass，但删除屏障阻止它跨过 7/15 继续复活。
+    assert_eq!(first.tasks[0].state, TaskState::Pass);
+    assert!(first.tasks.iter().all(|task| task.id != deleted));
+
+    let again = settle(&first.tasks, date("2026-09-30"), 3, &reserved);
+    assert_eq!(again.tasks, first.tasks);
+    assert!(again.changed_task_ids.is_empty());
+    assert!(again.generated_task_ids.is_empty());
+}
+
+#[test]
+fn repository_round_trips_schedule_fields_and_preserves_them_on_legacy_update() {
+    let directory = tempdir().expect("应创建临时目录");
+    let database = directory.path().join("schedule.sqlite3");
+    let mut repository = TaskRepository::open(&database).expect("应打开数据库");
+    let id = repository
+        .create_with_schedule(
+            "每周复盘",
+            TimeType::Day,
+            date("2026-07-01"),
+            QuestLine::main(),
+            true,
+            Some(ReminderTime::new(9, 30).unwrap()),
+            None,
+            Some(date("2026-08-01")),
+            1,
+            Some(2),
+            7,
+            true,
+        )
+        .expect("应创建 v2 任务");
+    let stored = repository.find(&id).unwrap().unwrap();
+    assert_eq!(stored.schedule_version, Some(2));
+    assert_eq!(stored.repeat_every_days, 7);
+    assert!(stored.alarm_enabled);
+    assert_eq!(stored.deadline_date, Some(date("2026-08-01")));
+
+    repository
+        .update(
+            &id,
+            "每周复盘（旧客户端）",
+            TimeType::Day,
+            date("2026-07-01"),
+            QuestLine::main(),
+            true,
+            Some(ReminderTime::new(9, 30).unwrap()),
+            None,
+            Some(date("2026-08-01")),
+            2,
+        )
+        .expect("旧更新应保留排期字段");
+    let after_update = repository.find(&id).unwrap().unwrap();
+    assert_eq!(after_update.schedule_version, Some(2));
+    assert_eq!(after_update.repeat_every_days, 7);
+    assert!(after_update.alarm_enabled);
+
+    drop(repository);
+
+    let reopened = TaskRepository::open(&database).unwrap();
+    let restored = reopened.find(&id).unwrap().unwrap();
+    assert_eq!(restored.schedule_version, Some(2));
+    assert_eq!(restored.repeat_every_days, 7);
+    assert!(restored.alarm_enabled);
+
+    let mut repository = reopened;
+    repository
+        .update_with_schedule(
+            &id,
+            "改成闲时任务",
+            TimeType::Someday,
+            date("2026-07-01"),
+            QuestLine::main(),
+            false,
+            None,
+            None,
+            None,
+            3,
+            Some(2),
+            7,
+            false,
+        )
+        .expect("v2 任务应能改成闲时任务");
+    let someday = repository.find(&id).unwrap().unwrap();
+    assert_eq!(someday.time_type, TimeType::Someday);
+    assert_eq!(someday.schedule_version, None);
+    assert_eq!(someday.repeat_every_days, 1);
+    assert!(!someday.alarm_enabled);
+}
+
+#[test]
+fn migration_adds_schedule_columns_with_legacy_defaults() {
+    let directory = tempdir().expect("应创建临时目录");
+    let database = directory.path().join("legacy-v4.sqlite3");
+    let connection = Connection::open(&database).expect("应创建旧数据库");
+    connection
+        .execute_batch(
+            r#"
+            CREATE TABLE tasks(
+              id TEXT NOT NULL PRIMARY KEY, series_id TEXT NOT NULL, title TEXT NOT NULL,
+              time_type TEXT NOT NULL, period_start TEXT, quest_line TEXT NOT NULL,
+              status TEXT NOT NULL, recurrence TEXT NOT NULL, sort_order INTEGER NOT NULL,
+              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, settled_at INTEGER,
+              reminder_time TEXT, reminder_date TEXT, deadline_date TEXT
+            );
+            CREATE TABLE deleted_tasks(
+              id TEXT NOT NULL PRIMARY KEY, deleted_at INTEGER NOT NULL
+            );
+            INSERT INTO tasks VALUES(
+              '00000000-0000-4000-8000-000000000206',
+              '00000000-0000-4000-8000-000000000206',
+              '旧版每日任务', 'day', '2026-07-28', 'main', 'pending', 'repeat',
+              0, 1, 1, NULL, NULL, NULL, NULL
+            );
+            PRAGMA user_version = 4;
+            "#,
+        )
+        .expect("应写入旧数据库");
+    drop(connection);
+
+    let repository = TaskRepository::open(&database).expect("应迁移旧数据库");
+    let restored = repository
+        .find("00000000-0000-4000-8000-000000000206")
+        .unwrap()
+        .expect("旧任务应保留");
+    assert_eq!(restored.schedule_version, None);
+    assert_eq!(restored.repeat_every_days, 1);
+    assert!(!restored.alarm_enabled);
+}
+
+#[test]
+fn wire_rejects_invalid_schedule_fields() {
+    let base = task(
+        "00000000-0000-4000-8000-000000000207",
+        "2026-07-28",
+        true,
+        1,
+    );
+    let mut payload = WireTaskPayload::from_task(&base).unwrap();
+    payload.schedule_version = Some(1);
+    assert!(payload.validate().is_err());
+
+    let mut payload = WireTaskPayload::from_task(&base).unwrap();
+    payload.schedule_version = Some(2);
+    payload.period_start = None;
+    assert!(payload.validate().is_err());
+
+    // v2 只能用于 day；旧 week/month/someday 不得被升级到 v2。
+    let mut payload = WireTaskPayload::from_task(&base).unwrap();
+    payload.schedule_version = Some(2);
+    payload.time_type = TimeType::Week;
+    payload.period_start = Some(date("2026-07-28"));
+    assert!(payload.validate().is_err());
+
+    let mut payload = WireTaskPayload::from_task(&base).unwrap();
+    payload.repeat_every_days = 3;
+    assert!(payload.validate().is_err());
+
+    let mut payload = WireTaskPayload::from_task(&base).unwrap();
+    payload.recurrence = Recurrence::Once;
+    payload.repeat_every_days = 7;
+    assert!(payload.validate().is_err());
+
+    let mut payload = WireTaskPayload::from_task(&base).unwrap();
+    payload.alarm_enabled = true;
+    payload.reminder_time = None;
+    payload.reminder_date = None;
+    assert!(payload.validate().is_err());
 }

@@ -521,6 +521,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let repository,
               let taskNotificationScheduler,
               let dailyDigestSettingsStore else { return }
+        // 提醒快照也必须先结算；否则旧一期被自动 PASS 后，通知仍挂在历史实例上。
+        todayStore?.settleRecurringTasks()
         do {
             // 一条快照同时供候选任务、晚间汇总和 tombstone 判断使用，避免状态漂移。
             let tasks = try repository.fetchAll()

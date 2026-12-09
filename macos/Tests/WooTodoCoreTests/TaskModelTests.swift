@@ -49,7 +49,15 @@ struct TaskModelTests {
             startDate: date("2026-07-20T18:00:00+08:00")
         )
         #expect(singleDay.startDate == start)
-        #expect(singleDay.endDate == start)
+        #expect(singleDay.endDate == nil)
+
+        let sameDayDeadline = try TodoTask(
+            title: "同日截止",
+            categoryID: "main",
+            startDate: start,
+            endDate: start
+        )
+        #expect(sameDayDeadline.endDate == start)
 
         let task = try TodoTask(
             title: "跨天任务",
@@ -59,6 +67,44 @@ struct TaskModelTests {
         )
         #expect(task.startDate == start)
         #expect(task.endDate == date("2026-07-25"))
+    }
+
+    @Test("编辑截止日只放宽旧 v1 重复任务的同日截止")
+    func editEndDateNormalizationPreservesOtherSingleDayTasks() throws {
+        let start = date("2026-07-20")
+
+        let legacyDaily = try TodoTask(
+            title: "旧每日",
+            categoryID: "main",
+            startDate: start,
+            endDate: start,
+            recurrence: .daily,
+            scheduleVersion: 1
+        )
+        #expect(legacyDaily.endDate == nil)
+        #expect(legacyDaily.normalizedEditEndDate(start) == nil)
+
+        let legacyOnce = try TodoTask(
+            title: "旧单日",
+            categoryID: "main",
+            startDate: start,
+            endDate: start,
+            recurrence: .once,
+            scheduleVersion: 1
+        )
+        #expect(legacyOnce.endDate == start)
+        #expect(legacyOnce.normalizedEditEndDate(start) == start)
+
+        let v2Daily = try TodoTask(
+            title: "新显式单日截止",
+            categoryID: "main",
+            startDate: start,
+            endDate: start,
+            recurrence: .daily,
+            scheduleVersion: 2
+        )
+        #expect(v2Daily.endDate == start)
+        #expect(v2Daily.normalizedEditEndDate(start) == start)
     }
 
     @Test("提醒只允许有日期的任务")

@@ -94,6 +94,39 @@ public final class DashboardStore: ObservableObject {
         }
     }
 
+    /// 结算每天/每周重复任务：过期未完成的上一条记为已放弃，并生成当前期。
+    /// 打开可见列表前调用；确定性 occurrence id 保证重复调用幂等。
+    @discardableResult
+    public func settleRecurringTasks() -> Bool {
+        var didChange = false
+        do {
+            errorMessage = nil
+            let date = now()
+            let allTasks = try repository.fetchAll()
+            let deleted = try repository.deletedTaskIDs()
+            let settlement = RecurringTaskSettler.settle(
+                tasks: allTasks,
+                today: date,
+                now: date,
+                deletedTaskIDs: deleted
+            )
+            if !settlement.isEmpty {
+                try repository.save(
+                    settlement.updatedTasks + settlement.createdTasks
+                )
+                didChange = true
+            }
+            reload()
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+        if didChange {
+            onTasksChanged?()
+        }
+        return didChange
+    }
+
     public func reloadStatisticsIfNeeded() {
         guard statisticsDirty else { return }
         statistics = statisticsEngine.calculate(tasks: allTasks, at: referenceDate)
@@ -152,20 +185,22 @@ public final class DashboardStore: ObservableObject {
         endDate: Date? = nil,
         reminderTime: TaskReminderTime? = nil,
         reminderDate: Date? = nil,
-        recurrence: TaskRecurrence = .once
+        recurrence: TaskRecurrence = .once,
+        alarmEnabled: Bool = false
     ) {
         mutate {
             let date = now()
             let task = try TodoTask(
                 title: title,
                 categoryID: resolvedCategory(categoryID),
-                startDate: startDate,
+                startDate: startDate ?? Calendar.current.startOfDay(for: date),
                 endDate: endDate,
                 sortIndex: nextSortIndex(),
                 createdAt: date,
                 reminderTime: reminderTime,
                 reminderDate: reminderDate,
-                recurrence: recurrence
+                recurrence: recurrence,
+                alarmEnabled: alarmEnabled
             )
             try repository.save(task)
         }
@@ -179,7 +214,8 @@ public final class DashboardStore: ObservableObject {
         endDate: Date?,
         reminderTime: TaskReminderTime?,
         reminderDate: Date? = nil,
-        recurrence: TaskRecurrence = .once
+        recurrence: TaskRecurrence = .once,
+        alarmEnabled: Bool = false
     ) {
         guard allTasks.first(where: { $0.id == id })?.status == .pending else { return }
         mutate {
@@ -187,6 +223,7 @@ public final class DashboardStore: ObservableObject {
             let effectiveReminderDate = reminderTime == nil
                 ? nil
                 : (reminderDate ?? existing.reminderDate)
+            let normalizedEndDate = existing.normalizedEditEndDate(endDate)
             let replacement = try TodoTask(
                 id: existing.id,
                 seriesID: existing.seriesID,
@@ -194,14 +231,16 @@ public final class DashboardStore: ObservableObject {
                 categoryID: resolvedCategory(categoryID),
                 status: existing.status,
                 startDate: startDate,
-                endDate: endDate,
+                endDate: normalizedEndDate,
                 sortIndex: existing.sortIndex,
                 createdAt: existing.createdAt,
                 updatedAt: now(),
                 reminderTime: reminderTime,
                 reminderDate: effectiveReminderDate,
                 completedAt: existing.completedAt,
-                recurrence: recurrence
+                recurrence: recurrence,
+                alarmEnabled: alarmEnabled,
+                scheduleVersion: startDate == nil ? 1 : max(existing.scheduleVersion, 2)
             )
             try repository.save(replacement)
         }

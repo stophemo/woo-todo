@@ -5,8 +5,8 @@ import Testing
 @Suite("TodayStore 今日任务管理")
 @MainActor
 struct TodayStoreTests {
-    @Test("快速新增创建未分类无日期任务")
-    func quickAddCreatesUndatedInboxTask() throws {
+    @Test("快速新增默认创建今天的未分类任务")
+    func quickAddCreatesTodayInboxTask() throws {
         let now = date("2026-07-17T22:30:00+08:00")
         let repository = TodayMemoryRepository()
         let store = TodayStore(repository: repository, now: { now })
@@ -19,7 +19,7 @@ struct TodayStoreTests {
         #expect(didAdd)
         #expect(task.title == "写明日计划")
         #expect(task.categoryID == TaskCategory.inboxID)
-        #expect(task.startDate == nil)
+        #expect(task.startDate == date("2026-07-17"))
         #expect(task.endDate == nil)
         #expect(task.status == .pending)
         #expect(task.createdAt == now)
@@ -37,7 +37,8 @@ struct TodayStoreTests {
                 startDate: yesterday,
                 endDate: yesterday,
                 createdAt: yesterday,
-                recurrence: .daily
+                recurrence: .daily,
+                scheduleVersion: 1
             ),
         ])
         let store = TodayStore(repository: repository, now: { now })
@@ -48,8 +49,9 @@ struct TodayStoreTests {
         #expect(store.settleRecurringTasks())
         #expect(repository.tasks.count == 2)
         #expect(repository.tasks.filter { $0.status == .pass }.count == 1)
-        #expect(repository.tasks.filter { $0.status == .pending }.first?.startDate
-            == TodoTask.protocolCalendar.startOfDay(for: now))
+        let pending = try #require(repository.tasks.first { $0.status == .pending })
+        #expect(pending.startDate == TodoTask.protocolCalendar.startOfDay(for: now))
+        #expect(pending.endDate == nil)
         #expect(changeCount == 1)
         #expect(!store.settleRecurringTasks())
         #expect(changeCount == 1)
@@ -431,6 +433,40 @@ struct TodayStoreTests {
         )
         #expect(store.tasks.isEmpty)
         #expect(repository.tasks.only?.startDate == date("2026-07-20"))
+    }
+
+    @Test("旧每日任务改标题不会把同日结束升级为单日截止")
+    func editingLegacyDailyTitleKeepsNoDeadline() throws {
+        let now = date("2026-07-17T10:00:00+08:00")
+        var legacy = try TodoTask(
+            title: "旧每日",
+            categoryID: "main",
+            startDate: date("2026-07-17"),
+            endDate: date("2026-07-17"),
+            createdAt: now,
+            recurrence: .daily,
+            scheduleVersion: 1
+        )
+        // 模拟备份恢复等绕过构造器归一化的旧 v1 原始记录。
+        legacy.endDate = legacy.startDate
+        let repository = TodayMemoryRepository(tasks: [legacy])
+        let store = TodayStore(repository: repository, now: { now })
+        store.reload()
+
+        store.edit(
+            id: legacy.id,
+            title: "改过标题的旧每日",
+            categoryID: "main",
+            startDate: legacy.startDate,
+            endDate: legacy.endDate,
+            reminderTime: nil,
+            recurrence: .daily
+        )
+
+        let edited = try #require(repository.tasks.only)
+        #expect(edited.title == "改过标题的旧每日")
+        #expect(edited.endDate == nil)
+        #expect(edited.scheduleVersion == 2)
     }
 
     @Test("新增排序值取现有最大值加一")

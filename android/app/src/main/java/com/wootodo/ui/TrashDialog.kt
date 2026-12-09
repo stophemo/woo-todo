@@ -140,8 +140,11 @@ object TrashDialog {
     private fun dateRangeText(activity: AppCompatActivity, item: TrashedTask): String {
         val start = item.task.startDate
         val end = item.task.endDate
-        if (start == null || end == null) {
+        if (start == null) {
             return activity.getString(R.string.trash_unscheduled)
+        }
+        if (end == null) {
+            return activity.getString(R.string.task_date_from, start.format(dateFormatter))
         }
         return if (start == end) {
             start.format(dateFormatter)

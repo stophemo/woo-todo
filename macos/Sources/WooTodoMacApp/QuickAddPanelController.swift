@@ -35,6 +35,8 @@ final class QuickAddPanelController: NSWindowController, NSWindowDelegate {
 
     func show() {
         guard let panel = window else { return }
+        // 快速添加前先结算，避免把上一期旧任务当成当前任务继续使用。
+        model.settleRecurringTasks()
         let wasVisible = panel.isVisible
         if !wasVisible {
             model.prepareForPresentation()
@@ -156,26 +158,26 @@ final class QuickAddModel: ObservableObject {
     @Published var isSchedulingExpanded = false {
         didSet { onLayoutChange?() }
     }
-    @Published var dateRangeEnabled = false {
-        didSet {
-            if !dateRangeEnabled {
-                reminderEnabled = false
-                dailyRepeat = false
-                endDateEnabled = false
-            }
-            onLayoutChange?()
-        }
-    }
     @Published var startDate = Calendar.current.startOfDay(for: Date())
     @Published var endDateEnabled = false {
         didSet { onLayoutChange?() }
     }
     @Published var endDate = Calendar.current.startOfDay(for: Date())
-    @Published var reminderEnabled = false {
+    @Published var repeatEnabled = false {
         didSet { onLayoutChange?() }
     }
-    @Published var reminderDate = QuickAddModel.defaultReminderDate
-    @Published var dailyRepeat = false {
+    @Published var repeatWeekly = false {
+        didSet { onLayoutChange?() }
+    }
+    @Published var reminderEnabled = false {
+        didSet {
+            if !reminderEnabled { alarmEnabled = false }
+            onLayoutChange?()
+        }
+    }
+    @Published var reminderDate = Calendar.current.startOfDay(for: Date())
+    @Published var reminderClock = QuickAddModel.defaultReminderClock
+    @Published var alarmEnabled = false {
         didSet { onLayoutChange?() }
     }
     @Published private(set) var categories: [TaskCategory] = TaskCategory.defaults
@@ -193,20 +195,27 @@ final class QuickAddModel: ObservableObject {
         self.store = store
     }
 
+    func settleRecurringTasks() {
+        store.settleRecurringTasks()
+        categories = store.categories
+    }
+
     func prepareForPresentation() {
         title = ""
         categoryName = ""
         categories = store.categories
         errorMessage = nil
         isSchedulingExpanded = false
-        dateRangeEnabled = false
         endDateEnabled = false
         reminderEnabled = false
-        dailyRepeat = false
+        repeatEnabled = false
+        repeatWeekly = false
+        alarmEnabled = false
         let today = Calendar.current.startOfDay(for: Date())
         startDate = today
         endDate = today
-        reminderDate = Self.defaultReminderDate
+        reminderDate = today
+        reminderClock = Self.defaultReminderClock
     }
 
     func requestFocus() {
@@ -219,24 +228,23 @@ final class QuickAddModel: ObservableObject {
             requestFocus()
             return
         }
-        let start = dateRangeEnabled
-            ? Calendar.current.startOfDay(for: startDate)
-            : nil
-        let end = dateRangeEnabled && endDateEnabled
-            ? Calendar.current.startOfDay(for: endDate)
-            : nil
-        if let start, let end, start > end {
-            errorMessage = "任务日期不能晚于结束日期"
+        let start = Calendar.current.startOfDay(for: startDate)
+        let end = endDateEnabled ? Calendar.current.startOfDay(for: endDate) : nil
+        if let end, start > end {
+            errorMessage = "任务日期不能晚于截止日期"
             return
         }
         guard let categoryID = resolveCategoryID() else { return }
+        let reminder = resolvedReminder()
         guard store.add(
             title: title,
             categoryID: categoryID,
             startDate: start,
             endDate: end,
-            reminderTime: resolvedReminderTime(),
-            recurrence: dateRangeEnabled && dailyRepeat ? .daily : .once
+            reminderTime: reminder.time,
+            reminderDate: reminder.date,
+            recurrence: repeatEnabled ? (repeatWeekly ? .weekly : .daily) : .once,
+            alarmEnabled: reminder.time != nil && alarmEnabled
         ) else {
             errorMessage = store.errorMessage ?? "无法新增任务"
             requestFocus()
@@ -256,32 +264,34 @@ final class QuickAddModel: ObservableObject {
     }
 
     var schedulingSummary: String {
-        guard dateRangeEnabled else { return "日期与提醒" }
         let start = startDate.formatted(.dateTime.month().day())
         var summary = start
         if endDateEnabled {
             let end = endDate.formatted(.dateTime.month().day())
             summary = "\(start) – \(end)"
         }
-        if reminderEnabled {
-            summary += " · \(reminderDate.formatted(.dateTime.hour().minute()))"
+        if repeatEnabled {
+            summary += repeatWeekly ? " · 每周" : " · 每天"
         }
-        if dailyRepeat {
-            summary += " · 每天"
+        if reminderEnabled {
+            summary += " · \(reminderClock.formatted(.dateTime.hour().minute()))"
         }
         return summary
     }
 
-    private func resolvedReminderTime() -> TaskReminderTime? {
-        guard dateRangeEnabled, reminderEnabled else { return nil }
+    private func resolvedReminder() -> (time: TaskReminderTime?, date: Date?) {
+        guard reminderEnabled else { return (nil, nil) }
         let components = Calendar.current.dateComponents(
             [.hour, .minute],
-            from: reminderDate
+            from: reminderClock
         )
         guard let hour = components.hour, let minute = components.minute else {
-            return nil
+            return (nil, nil)
         }
-        return try? TaskReminderTime(hour: hour, minute: minute)
+        return (
+            try? TaskReminderTime(hour: hour, minute: minute),
+            Calendar.current.startOfDay(for: reminderDate)
+        )
     }
 
     private func resolveCategoryID() -> String? {
@@ -296,7 +306,7 @@ final class QuickAddModel: ObservableObject {
         return category.id
     }
 
-    private static var defaultReminderDate: Date {
+    private static var defaultReminderClock: Date {
         Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date())
             ?? Date()
     }
@@ -403,35 +413,35 @@ struct QuickAddView: View {
 
     private var scheduleFields: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle("设置任务日期", isOn: $model.dateRangeEnabled)
-            if model.dateRangeEnabled {
-                DatePicker("任务日期", selection: $model.startDate, displayedComponents: .date)
-                Toggle("设置结束日期", isOn: $model.endDateEnabled)
-                if model.endDateEnabled {
-                    DatePicker("结束日期", selection: $model.endDate, displayedComponents: .date)
-                    if model.startDate > model.endDate {
-                        Text("任务日期不能晚于结束日期")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-                Toggle("每天重复", isOn: $model.dailyRepeat)
-                if model.dailyRepeat {
-                    Text("每天生成一条新任务；前一天未完成会自动记为放弃。")
+            DatePicker("任务日期", selection: $model.startDate, displayedComponents: .date)
+            Toggle("设置截止日期", isOn: $model.endDateEnabled)
+            if model.endDateEnabled {
+                DatePicker("截止日期", selection: $model.endDate, displayedComponents: .date)
+                if model.startDate > model.endDate {
+                    Text("任务日期不能晚于截止日期")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.red)
                 }
-                Toggle("在指定时间提醒", isOn: $model.reminderEnabled)
-                if model.reminderEnabled {
-                    DatePicker(
-                        "提醒时间",
-                        selection: $model.reminderDate,
-                        displayedComponents: .hourAndMinute
-                    )
-                    Text("提醒会在任务日期当天的这个时间触发。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            }
+            Toggle("重复", isOn: $model.repeatEnabled)
+            if model.repeatEnabled {
+                Picker("重复周期", selection: $model.repeatWeekly) {
+                    Text("每天").tag(false)
+                    Text("每周").tag(true)
                 }
+                .pickerStyle(.segmented)
+                Text("按周期生成新任务；上一期未完成会自动记为放弃。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Toggle("提醒", isOn: $model.reminderEnabled)
+            if model.reminderEnabled {
+                DatePicker("提醒日期", selection: $model.reminderDate, displayedComponents: .date)
+                DatePicker("提醒时间", selection: $model.reminderClock, displayedComponents: .hourAndMinute)
+                Toggle("系统闹钟", isOn: $model.alarmEnabled)
+                Text("系统闹钟仅作用于 Android；macOS 使用本地通知。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .font(.callout)

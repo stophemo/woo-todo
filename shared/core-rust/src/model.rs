@@ -10,6 +10,9 @@ use crate::period::normalize_start;
 pub const TIMEZONE: &str = "Asia/Shanghai";
 pub const MAXIMUM_TITLE_CODE_POINTS: usize = 120;
 pub const MAXIMUM_JSON_INTEGER: i64 = 9_007_199_254_740_991;
+/// 新排期语义版本。缺失表示旧客户端写入的旧语义。
+pub const SCHEDULE_VERSION_V2: u8 = 2;
+pub const REPEAT_INTERVAL_OPTIONS: [u8; 2] = [1, 7];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -211,6 +214,18 @@ pub struct TodoTask {
     pub quest_line: QuestLine,
     pub state: TaskState,
     pub recurrence: Recurrence,
+    /// 缺失表示旧排期语义；新客户端写入 2。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_version: Option<u8>,
+    /// 重复间隔天数；仅重复任务使用，允许 1 或 7，默认 1。
+    #[serde(
+        default = "default_repeat_every_days",
+        skip_serializing_if = "is_default_repeat_every_days"
+    )]
+    pub repeat_every_days: u8,
+    /// 安卓闹钟提醒开关；Windows 仅保留字段并按提醒时间发通知。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alarm_enabled: bool,
     pub sort_order: i32,
     pub created_at: i64,
     pub updated_at: i64,
@@ -239,6 +254,41 @@ impl TodoTask {
         deadline_date: Option<NaiveDate>,
         id: Option<String>,
     ) -> CoreResult<Self> {
+        Self::create_with_schedule(
+            title,
+            time_type,
+            reference_date,
+            quest_line,
+            repeats,
+            sort_order,
+            now,
+            reminder_time,
+            reminder_date,
+            deadline_date,
+            id,
+            None,
+            1,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with_schedule(
+        title: &str,
+        time_type: TimeType,
+        reference_date: NaiveDate,
+        quest_line: QuestLine,
+        repeats: bool,
+        sort_order: i32,
+        now: i64,
+        reminder_time: Option<ReminderTime>,
+        reminder_date: Option<NaiveDate>,
+        deadline_date: Option<NaiveDate>,
+        id: Option<String>,
+        schedule_version: Option<u8>,
+        repeat_every_days: u8,
+        alarm_enabled: bool,
+    ) -> CoreResult<Self> {
         let id = id.unwrap_or_else(|| Uuid::new_v4().hyphenated().to_string());
         let task = Self {
             series_id: id.clone(),
@@ -254,6 +304,9 @@ impl TodoTask {
             } else {
                 Recurrence::Once
             },
+            schedule_version,
+            repeat_every_days,
+            alarm_enabled,
             sort_order: sort_order.max(0),
             created_at: now,
             updated_at: now,
@@ -273,6 +326,34 @@ impl TodoTask {
         if self.sort_order < 0 {
             return Err(CoreError::validation("任务排序值不能为负数"));
         }
+        if !matches!(self.schedule_version, None | Some(SCHEDULE_VERSION_V2)) {
+            return Err(CoreError::validation(
+                "scheduleVersion 只支持 2，缺失表示旧排期",
+            ));
+        }
+        if !REPEAT_INTERVAL_OPTIONS.contains(&self.repeat_every_days) {
+            return Err(CoreError::validation("repeatEveryDays 只能是 1 或 7"));
+        }
+        if self.recurrence == Recurrence::Once && self.repeat_every_days != 1 {
+            return Err(CoreError::validation(
+                "不重复任务的 repeatEveryDays 必须为 1",
+            ));
+        }
+        if self.schedule_version == Some(SCHEDULE_VERSION_V2) && self.period_start.is_none() {
+            return Err(CoreError::validation(
+                "scheduleVersion 2 任务必须指定开始日期",
+            ));
+        }
+        if self.schedule_version == Some(SCHEDULE_VERSION_V2) && self.time_type != TimeType::Day {
+            return Err(CoreError::validation(
+                "scheduleVersion 2 仅支持 timeType 为 day 的任务",
+            ));
+        }
+        if self.alarm_enabled && self.reminder_time.is_none() {
+            return Err(CoreError::validation(
+                "alarmEnabled 必须与 reminderTime 同时设置",
+            ));
+        }
         validate_timestamp(self.created_at, "createdAt")?;
         validate_timestamp(self.updated_at, "updatedAt")?;
         if let Some(value) = self.settled_at {
@@ -287,6 +368,11 @@ impl TodoTask {
             && normalize_start(self.time_type, start) != Some(start)
         {
             return Err(CoreError::validation("任务周期起点未按日、周或月归一化"));
+        }
+        if let Some(deadline) = self.deadline_date
+            && self.period_start.is_some_and(|start| deadline < start)
+        {
+            return Err(CoreError::validation("deadlineDate 不能早于 periodStart"));
         }
         if self
             .deadline_date
@@ -336,6 +422,34 @@ impl TodoTask {
         self.reminder_time?;
         self.reminder_date.or(self.period_start)
     }
+
+    pub fn is_schedule_v2(&self) -> bool {
+        self.schedule_version == Some(SCHEDULE_VERSION_V2)
+    }
+
+    /// 系列截止日（含当天）。仅重复任务有系列截止；一次性任务的 deadline 是单条结束日。
+    pub fn series_cutoff(&self) -> Option<NaiveDate> {
+        if self.recurrence != Recurrence::Repeat {
+            return None;
+        }
+        if self.is_schedule_v2() {
+            return self.deadline_date;
+        }
+        let start = self.period_start?;
+        self.deadline_date.filter(|deadline| *deadline > start)
+    }
+}
+
+pub fn default_repeat_every_days() -> u8 {
+    1
+}
+
+pub fn is_default_repeat_every_days(value: &u8) -> bool {
+    *value == 1
+}
+
+pub fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn default_timezone() -> String {

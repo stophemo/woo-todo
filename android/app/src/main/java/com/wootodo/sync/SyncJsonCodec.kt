@@ -1,5 +1,6 @@
 package com.wootodo.sync
 
+import com.wootodo.domain.TaskScheduleRules
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
@@ -579,6 +580,16 @@ object SyncJsonCodec {
             .put("settledAt", task.settledAt ?: JSONObject.NULL)
             .apply { task.reminderTime?.let { put("reminderTime", it) } }
             .apply { task.reminderDate?.let { put("reminderDate", it) } }
+            .apply {
+                // v1 数据保持原样，避免新字段让老客户端误判或被改写。
+                if (task.scheduleVersion == TaskScheduleRules.VERSION) {
+                    put("scheduleVersion", task.scheduleVersion)
+                    if (task.repeatEveryDays != TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS) {
+                        put("repeatEveryDays", task.repeatEveryDays)
+                    }
+                    if (task.alarmEnabled) put("alarmEnabled", true)
+                }
+            }
     }
 
     private fun decodeTask(value: JSONObject): TaskInstancePayload {
@@ -588,7 +599,10 @@ object SyncJsonCodec {
                 "periodStart", "timezone", "questLine", "state", "recurrence", "sortOrder",
                 "createdAt", "updatedAt", "settledAt",
             ),
-            setOf("reminderTime", "reminderDate", "deadlineDate"),
+            setOf(
+                "reminderTime", "reminderDate", "deadlineDate",
+                "scheduleVersion", "repeatEveryDays", "alarmEnabled",
+            ),
         )
         return TaskInstancePayload(
             protocolVersion = value.nonNegativeInt("protocolVersion"),
@@ -609,6 +623,10 @@ object SyncJsonCodec {
             settledAt = value.nullableNonNegativeLong("settledAt"),
             reminderTime = value.nullableString("reminderTime"),
             reminderDate = value.nullableString("reminderDate"),
+            scheduleVersion = value.nullableNonNegativeInt("scheduleVersion"),
+            repeatEveryDays = value.nullableNonNegativeInt("repeatEveryDays")
+                ?: TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
+            alarmEnabled = value.optionalBoolean("alarmEnabled"),
         ).also(::validateTask)
     }
 
@@ -781,6 +799,29 @@ object SyncJsonCodec {
                 WireTimeType.SOMEDAY -> error("闲时任务不能携带周期起点")
             }
         }
+        require(task.scheduleVersion == null || task.scheduleVersion == TaskScheduleRules.VERSION) {
+            "不支持的日程版本：${task.scheduleVersion}"
+        }
+        if (task.scheduleVersion == TaskScheduleRules.VERSION) {
+            require(task.timeType == WireTimeType.DAY) { "v2 仅支持 day 时间范围" }
+            require(task.periodStart != null) { "v2 任务必须设置开始日期" }
+            task.deadlineDate?.let { deadline ->
+                require(!LocalDate.parse(deadline).isBefore(LocalDate.parse(task.periodStart))) {
+                    "结束日期不能早于开始日期"
+                }
+            }
+        }
+        require(task.repeatEveryDays in TaskScheduleRules.REPEAT_INTERVAL_OPTIONS) {
+            "重复间隔只能是 1 或 7 天"
+        }
+        if (task.recurrence == WireRecurrence.ONCE) {
+            require(task.repeatEveryDays == TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS) {
+                "一次性任务不能设置重复间隔"
+            }
+        }
+        if (task.alarmEnabled) {
+            require(task.reminderTime != null) { "启用提醒开关时必须设置提醒时间" }
+        }
         if (task.state == WireTaskState.PENDING) require(task.settledAt == null)
         else require(task.settledAt != null)
     }
@@ -890,6 +931,16 @@ private fun JSONObject.nonNegativeInt(name: String): Int {
 private fun JSONObject.nullableNonNegativeLong(name: String): Long? = when {
     !has(name) || isNull(name) -> null
     else -> nonNegativeLong(name)
+}
+
+private fun JSONObject.nullableNonNegativeInt(name: String): Int? = when {
+    !has(name) || isNull(name) -> null
+    else -> nonNegativeInt(name)
+}
+
+private fun JSONObject.optionalBoolean(name: String): Boolean = when {
+    !has(name) || isNull(name) -> false
+    else -> boolean(name)
 }
 
 private fun JSONObject.integer(name: String, minimum: Long): Long {

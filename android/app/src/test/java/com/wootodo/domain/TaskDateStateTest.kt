@@ -29,6 +29,33 @@ class TaskDateStateTest {
     }
 
     @Test
+    fun `一次性无结束日期从开始日持续待办且不逾期`() {
+        val task = task(startDate = today.minusDays(10), endDate = null)
+
+        assertTrue(TaskDateState.isActiveOn(task, today.plusDays(100)))
+        assertTrue(TaskDateState.isRelevantOn(task, today.plusDays(100)))
+        assertFalse(TaskDateState.isOverdue(task, today.plusDays(100)))
+        assertFalse(TaskDateState.isActiveOn(task, today.minusDays(11)))
+    }
+
+    @Test
+    fun `七天重复当前实例只覆盖七天窗口`() {
+        val task = task(
+            startDate = today,
+            endDate = null,
+        ).copy(
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = TaskScheduleRules.VERSION,
+            repeatEveryDays = 7,
+        )
+
+        assertTrue(TaskDateState.isActiveOn(task, today.plusDays(6)))
+        assertFalse(TaskDateState.isActiveOn(task, today.plusDays(7)))
+        assertFalse(TaskDateState.isOverdue(task, today.plusDays(6)))
+        assertTrue(TaskDateState.isOverdue(task, today.plusDays(7)))
+    }
+
+    @Test
     fun `无日期待办始终相关`() {
         val task = task()
 

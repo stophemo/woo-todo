@@ -221,6 +221,99 @@ struct SQLiteTaskRepositoryTests {
         #expect(try reopened.fetchAll().contains { $0.reminderDate == date("2026-08-01") })
     }
 
+    @Test("旧数据库升级会补齐排期字段并保留 v1 语义")
+    func scheduleColumnsAreMigrated() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("woo-todo-schedule-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let databaseURL = root.appendingPathComponent("tasks.sqlite")
+
+        let legacy = try TodoTask(
+            title: "旧每日任务",
+            categoryID: TaskCategory.inboxID,
+            startDate: date("2026-11-18"),
+            endDate: date("2026-11-18"),
+            recurrence: .daily,
+            scheduleVersion: 1
+        )
+        let legacyWeekly = try TodoTask(
+            title: "旧每周任务",
+            categoryID: TaskCategory.inboxID,
+            startDate: date("2026-11-17"),
+            endDate: date("2026-11-30"),
+            recurrence: .weekly,
+            scheduleVersion: 1
+        )
+        let trashed = try TodoTask(
+            title: "旧删除快照",
+            categoryID: TaskCategory.inboxID,
+            startDate: date("2026-11-19"),
+            endDate: date("2026-11-19"),
+            recurrence: .daily,
+            scheduleVersion: 1
+        )
+        let trashedWeekly = try TodoTask(
+            title: "旧每周删除快照",
+            categoryID: TaskCategory.inboxID,
+            startDate: date("2026-11-16"),
+            endDate: date("2026-11-30"),
+            recurrence: .weekly,
+            scheduleVersion: 1
+        )
+        do {
+            let repository = try SQLiteTaskRepository(databaseURL: databaseURL)
+            try repository.save([legacy, legacyWeekly, trashed, trashedWeekly])
+            try repository.delete(id: trashed.id)
+            try repository.delete(id: trashedWeekly.id)
+            try repository.downgradeScheduleSchemaForTesting()
+        }
+
+        let reopened = try SQLiteTaskRepository(databaseURL: databaseURL)
+        #expect(try reopened.schemaVersion() == 12)
+        let migrated = try #require(try reopened.fetchAll().first { $0.id == legacy.id })
+        #expect(migrated.scheduleVersion == 1)
+        #expect(migrated.repeatEveryDays == 1)
+        #expect(migrated.alarmEnabled == false)
+        #expect(migrated.endDate == nil)
+        let migratedWeekly = try #require(
+            try reopened.fetchAll().first { $0.id == legacyWeekly.id }
+        )
+        #expect(migratedWeekly.scheduleVersion == 1)
+        #expect(migratedWeekly.recurrence == .weekly)
+        #expect(migratedWeekly.repeatEveryDays == 7)
+        #expect(migratedWeekly.endDate == date("2026-11-30"))
+
+        let trash = try reopened.fetchTrash()
+        let trashTask = try #require(trash.first { $0.task.id == trashed.id }?.task)
+        #expect(trashTask.scheduleVersion == 1)
+        #expect(trashTask.repeatEveryDays == 1)
+        #expect(trashTask.alarmEnabled == false)
+        let trashedWeeklyTask = try #require(
+            trash.first { $0.task.id == trashedWeekly.id }?.task
+        )
+        #expect(trashedWeeklyTask.recurrence == .weekly)
+        #expect(trashedWeeklyTask.repeatEveryDays == 7)
+
+        let current = try TodoTask(
+            title: "新每周任务",
+            categoryID: TaskCategory.inboxID,
+            startDate: date("2026-11-20"),
+            endDate: date("2026-12-31"),
+            reminderTime: try TaskReminderTime(hour: 9, minute: 30),
+            recurrence: .weekly,
+            repeatEveryDays: 7,
+            alarmEnabled: true,
+            scheduleVersion: 2
+        )
+        try reopened.save(current)
+        let fetched = try #require(try reopened.fetchAll().first { $0.id == current.id })
+        #expect(fetched.scheduleVersion == 2)
+        #expect(fetched.repeatEveryDays == 7)
+        #expect(fetched.alarmEnabled)
+        #expect(fetched.endDate == date("2026-12-31"))
+    }
+
     @Test("删除与恢复都是幂等的")
     func trashOperationsAreIdempotent() throws {
         let repository = try SQLiteTaskRepository(path: ":memory:")

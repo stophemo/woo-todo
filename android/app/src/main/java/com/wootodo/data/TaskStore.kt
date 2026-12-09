@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.wootodo.domain.TaskCategories
 import com.wootodo.domain.TaskCategory
 import com.wootodo.domain.TaskRecurrence
+import com.wootodo.domain.TaskScheduleRules
 import com.wootodo.domain.TaskStatus
 import com.wootodo.sync.SQLiteLocalMutationRecorder
 import com.wootodo.sync.SyncOperationKind
@@ -290,6 +291,9 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
                     reminderDate = trashed.task.reminderDate,
                     reminderTime = trashed.task.reminderTime,
                     recurrence = trashed.task.recurrence,
+                    scheduleVersion = trashed.task.scheduleVersion,
+                    repeatEveryDays = trashed.task.repeatEveryDays,
+                    alarmEnabled = trashed.task.alarmEnabled,
                 )
                 sqlite.insertOrThrow(TABLE_TASKS, null, restored.toContentValues())
                 SQLiteLocalMutationRecorder.recordTask(sqlite, restored, SyncOperationKind.UPSERT)
@@ -594,7 +598,7 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
             if (cursor.moveToFirst()) categoryId else com.wootodo.domain.TaskCategories.INBOX_ID
         }
 
-    private fun TaskEntity.toContentValues(): ContentValues = ContentValues(15).apply {
+    private fun TaskEntity.toContentValues(): ContentValues = ContentValues(18).apply {
         put("id", id)
         put("series_id", seriesId)
         put("title", title)
@@ -610,6 +614,13 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
         if (reminderTime == null) putNull("reminder_time") else put("reminder_time", reminderTime.toString())
         if (reminderDate == null) putNull("reminder_date") else put("reminder_date", reminderDate.toString())
         if (endDate == null) putNull("deadline_date") else put("deadline_date", endDate.toString())
+        if (scheduleVersion == null) {
+            putNull("schedule_version")
+        } else {
+            put("schedule_version", scheduleVersion)
+        }
+        put("repeat_every_days", repeatEveryDays)
+        put("alarm_enabled", if (alarmEnabled) 1 else 0)
     }
 
     private fun Cursor.toTaskList(): List<TaskEntity> = buildList {
@@ -623,6 +634,15 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
         val deadline = getColumnIndexOrThrow("deadline_date").let { index ->
             if (isNull(index)) null else LocalDate.parse(getString(index))
         }
+        val scheduleVersion = getColumnIndex("schedule_version").let { index ->
+            if (index < 0 || isNull(index)) null else getInt(index)
+        }
+        val repeatEveryDays = getColumnIndex("repeat_every_days").let { index ->
+            if (index < 0 || isNull(index)) 1 else getInt(index)
+        }
+        val alarmEnabled = getColumnIndex("alarm_enabled").let { index ->
+            index >= 0 && !isNull(index) && getInt(index) != 0
+        }
         val timeType = getString(getColumnIndexOrThrow("time_type")).lowercase()
         val defaultEnd = when (timeType) {
             "day" -> start
@@ -630,12 +650,17 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
             "month" -> start?.let { YearMonth.from(it).atEndOfMonth() }
             else -> null
         }
-        val end = when {
-            start == null && deadline == null -> null
-            start == null -> deadline
-            deadline == null -> defaultEnd ?: start
-            defaultEnd == null -> maxOf(start, deadline)
-            else -> maxOf(defaultEnd, deadline)
+        // 新协议中 endDate 是系列截止日，null 表示无限持续；旧数据继续按 time_type 推导。
+        val end = if (scheduleVersion == TaskScheduleRules.VERSION && start != null) {
+            deadline
+        } else {
+            when {
+                start == null && deadline == null -> null
+                start == null -> deadline
+                deadline == null -> defaultEnd ?: start
+                defaultEnd == null -> maxOf(start, deadline)
+                else -> maxOf(defaultEnd, deadline)
+            }
         }
         val effectiveStart = if (start == null && end != null) end else start
         val parsedReminderDate = getColumnIndexOrThrow("reminder_date").let { index ->
@@ -668,6 +693,9 @@ class SQLiteTaskStore(private val database: TaskDatabase) : TaskStore {
             recurrence = TaskRecurrence.fromRaw(
                 getString(getColumnIndexOrThrow("recurrence")),
             ),
+            scheduleVersion = scheduleVersion,
+            repeatEveryDays = repeatEveryDays,
+            alarmEnabled = alarmEnabled,
         )
     }
 

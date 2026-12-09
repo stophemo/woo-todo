@@ -9,6 +9,7 @@ import com.wootodo.domain.TaskDateState
 import com.wootodo.domain.RecurringTaskSettler
 import com.wootodo.domain.TaskDraft
 import com.wootodo.domain.TaskRecurrence
+import com.wootodo.domain.TaskScheduleRules
 import com.wootodo.domain.TaskStatus
 import com.wootodo.domain.TrashedTask
 import java.time.Clock
@@ -61,15 +62,13 @@ class TaskRepository(
 
     suspend fun create(draft: TaskDraft): String {
         val title = validateTitle(draft.title)
-        val (start, end) = validateDates(draft.startDate, draft.endDate)
+        val (start, end) = validateDates(draft.startDate, draft.endDate, draft.scheduleVersion)
         val (reminderDate, reminderTime) = validateReminder(
             start = start,
             reminderDate = draft.reminderDate,
             reminderTime = draft.reminderTime,
         )
-        require(draft.recurrence != TaskRecurrence.DAILY || start != null) {
-            "每天重复的任务必须设置任务日期"
-        }
+        val repeatEveryDays = validateSchedule(draft, start)
         val categoryId = resolveCategory(draft.categoryId)
         val now = clock.millis()
         val sortOrder = draft.sortOrder
@@ -91,6 +90,9 @@ class TaskRepository(
                 reminderDate = reminderDate,
                 reminderTime = reminderTime,
                 recurrence = draft.recurrence,
+                scheduleVersion = draft.scheduleVersion,
+                repeatEveryDays = repeatEveryDays,
+                alarmEnabled = draft.alarmEnabled,
             ),
         )
         return id
@@ -100,15 +102,13 @@ class TaskRepository(
         val current = store.getById(id) ?: return false
         if (current.status != TaskStatus.PENDING) return false
         val title = validateTitle(draft.title)
-        val (start, end) = validateDates(draft.startDate, draft.endDate)
+        val (start, end) = validateDates(draft.startDate, draft.endDate, draft.scheduleVersion)
         val (reminderDate, reminderTime) = validateReminder(
             start = start,
             reminderDate = draft.reminderDate,
             reminderTime = draft.reminderTime,
         )
-        require(draft.recurrence != TaskRecurrence.DAILY || start != null) {
-            "每天重复的任务必须设置任务日期"
-        }
+        val repeatEveryDays = validateSchedule(draft, start)
         val categoryId = resolveCategory(draft.categoryId)
         return store.update(
             current.copy(
@@ -121,6 +121,9 @@ class TaskRepository(
                 sortOrder = draft.sortOrder ?: current.sortOrder,
                 updatedAt = clock.millis(),
                 recurrence = draft.recurrence,
+                scheduleVersion = draft.scheduleVersion,
+                repeatEveryDays = repeatEveryDays,
+                alarmEnabled = draft.alarmEnabled,
             ),
         )
     }
@@ -199,9 +202,7 @@ class TaskRepository(
     suspend fun countTasksForDay(date: LocalDate): Int = store.getAll().count { task ->
         task.status == TaskStatus.PENDING &&
             task.startDate != null &&
-            task.endDate != null &&
-            !task.startDate.isAfter(date) &&
-            !task.endDate.isBefore(date)
+            TaskDateState.isActiveOn(task.toDomain(), date)
     }
 
     suspend fun addCategory(name: String): TaskCategory? {
@@ -293,12 +294,42 @@ class TaskRepository(
         return normalized
     }
 
-    private fun validateDates(start: LocalDate?, end: LocalDate?): Pair<LocalDate?, LocalDate?> {
+    private fun validateDates(
+        start: LocalDate?,
+        end: LocalDate?,
+        scheduleVersion: Int?,
+    ): Pair<LocalDate?, LocalDate?> {
+        if (scheduleVersion == TaskScheduleRules.VERSION) {
+            require(start != null) { "新日程必须设置任务日期" }
+            if (end != null) {
+                require(!start.isAfter(end)) { "任务日期不能晚于结束日期" }
+            }
+            return start to end
+        }
         require(start != null || end == null) { "设置结束日期时必须同时设置任务日期" }
         if (start != null && end != null) {
             require(!start.isAfter(end)) { "任务日期不能晚于结束日期" }
         }
         return start to (end ?: start)
+    }
+
+    private fun validateSchedule(draft: TaskDraft, start: LocalDate?): Int {
+        TaskScheduleRules.validate(
+            scheduleVersion = draft.scheduleVersion,
+            repeatEveryDays = draft.repeatEveryDays,
+            alarmEnabled = draft.alarmEnabled,
+            reminderTime = draft.reminderTime,
+        )
+        if (draft.scheduleVersion == TaskScheduleRules.VERSION) {
+            require(start != null) { "新日程必须设置任务日期" }
+        }
+        require(draft.recurrence != TaskRecurrence.DAILY || start != null) {
+            "每天重复的任务必须设置任务日期"
+        }
+        return TaskScheduleRules.normalizeRepeatEveryDays(
+            draft.recurrence,
+            draft.repeatEveryDays,
+        )
     }
 
     private fun validateReminder(

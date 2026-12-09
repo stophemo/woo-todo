@@ -108,6 +108,71 @@ class SyncJsonCodecTest {
     }
 
     @Test
+    fun `重复间隔与提醒开关在协议中可选且严格校验`() {
+        val base = TaskInstancePayload(
+            id = "550e8400-e29b-41d4-a716-446655440000",
+            seriesId = "550e8400-e29b-41d4-a716-446655440000",
+            title = "每周复盘",
+            timeType = WireTimeType.DAY,
+            periodStart = "2026-07-16",
+            deadlineDate = null,
+            timezone = "Asia/Shanghai",
+            questLine = "main",
+            state = WireTaskState.PENDING,
+            recurrence = WireRecurrence.REPEAT,
+            sortOrder = 0,
+            createdAt = 1,
+            updatedAt = 1,
+            settledAt = null,
+            reminderDate = "2026-07-15",
+            reminderTime = "09:00",
+        )
+        val upgraded = base.copy(
+            scheduleVersion = 2,
+            repeatEveryDays = 7,
+            alarmEnabled = true,
+        )
+
+        val encoded = SyncJsonCodec.encodeTaskPayload(upgraded)
+        val json = JSONObject(encoded)
+        assertEquals(2, json.getInt("scheduleVersion"))
+        assertEquals(7, json.getInt("repeatEveryDays"))
+        assertEquals(true, json.getBoolean("alarmEnabled"))
+        assertEquals(upgraded, SyncJsonCodec.decodeTaskPayload(encoded))
+
+        val legacyJson = JSONObject(SyncJsonCodec.encodeTaskPayload(base))
+        assertFalse(legacyJson.has("scheduleVersion"))
+        assertFalse(legacyJson.has("repeatEveryDays"))
+        assertFalse(legacyJson.has("alarmEnabled"))
+        assertEquals(base, SyncJsonCodec.decodeTaskPayload(legacyJson.toString()))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncJsonCodec.encodeTaskPayload(upgraded.copy(scheduleVersion = 1))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncJsonCodec.encodeTaskPayload(upgraded.copy(repeatEveryDays = 2))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncJsonCodec.encodeTaskPayload(upgraded.copy(recurrence = WireRecurrence.ONCE))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncJsonCodec.encodeTaskPayload(upgraded.copy(alarmEnabled = true, reminderTime = null))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncJsonCodec.encodeTaskPayload(
+                upgraded.copy(
+                    timeType = WireTimeType.SOMEDAY,
+                    periodStart = null,
+                    deadlineDate = null,
+                ),
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            SyncJsonCodec.encodeTaskPayload(upgraded.copy(deadlineDate = "2026-07-15"))
+        }
+    }
+
+    @Test
     fun `无日期任务payload保留显式提醒日期和时间`() {
         val payload = TaskInstancePayload(
             id = "550e8400-e29b-41d4-a716-446655440000",

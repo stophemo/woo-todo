@@ -15,8 +15,11 @@ pub use backup::*;
 pub use crypto::*;
 pub use error::{CoreError, CoreResult};
 pub use model::{QuestLine, Recurrence, ReminderTime, TIMEZONE, TaskState, TimeType, TodoTask};
-pub use notification::{NotificationPlan, notification_plans};
-pub use period::{is_expired, next_start, normalize_start, occurrence_id, today_shanghai};
+pub use notification::{NotificationPlan, notification_plans, notification_plans_for_window};
+pub use period::{
+    is_active_on, is_expired, next_occurrence_start, next_start, normalize_start, occurrence_end,
+    occurrence_id, today_shanghai,
+};
 pub use repository::TaskRepository;
 pub use settlement::{SettlementResult, settle};
 pub use statistics::{StatisticsSnapshot, calculate_statistics};

@@ -142,13 +142,28 @@ function questLabel(value) {
   return ({ main: "主线", side: "支线", extra: "外传" })[value] || value;
 }
 
+function repeatIntervalLabel(task) {
+  if (task.timeType === "week") return "每周";
+  if (task.timeType === "month") return "每月";
+  return task.repeatEveryDays === 7 ? "每7天" : "每天";
+}
+
+// 旧版每日任务允许把截止日写成单日；协议 v2 之前它表示无限系列，
+// 不能显示成系列截止，也不能在编辑时原样回填。
+function isLegacySingleDayDeadline(task) {
+  return task.recurrence === "repeat"
+    && task.timeType === "day"
+    && task.scheduleVersion == null
+    && task.deadlineDate === task.periodStart;
+}
+
 function taskRow(task, compact = false) {
   const settled = task.state !== "pending";
   const badgeClass = `badge badge-${task.questLine}`;
   return `<article class="task-row ${settled ? "is-settled" : ""} ${compact ? "is-compact" : ""}" data-task-id="${escapeHtml(task.id)}">
     <button class="check-button ${task.state === "completed" ? "is-checked" : ""}" data-action="toggle" data-id="${escapeHtml(task.id)}" aria-label="${task.state === "completed" ? "撤销完成" : "标记完成"}" title="${task.state === "completed" ? "撤销完成" : "标记完成"}" ${task.state === "pass" ? "disabled" : ""}>${task.state === "completed" ? icon("check", 16) : ""}</button>
     <div class="task-copy"><div class="task-title">${escapeHtml(task.title)}</div>
-      <div class="task-meta"><span class="${badgeClass}">${questLabel(task.questLine)}</span><span>${escapeHtml(task.periodLabel || formatDate(task.periodStart))}</span>${task.recurrence === "repeat" ? `<span>${icon("repeat", 12)}</span>` : ""}${task.reminderTime ? `<span>${icon("bell", 12)} ${task.reminderDate ? `${formatDate(task.reminderDate)} ` : ""}${escapeHtml(task.reminderTime)}</span>` : ""}${task.deadlineDate ? `<span class="deadline">${icon("calendar-clock", 12)} ${formatDate(task.deadlineDate)}</span>` : ""}</div>
+      <div class="task-meta"><span class="${badgeClass}">${questLabel(task.questLine)}</span><span>${escapeHtml(task.periodLabel || formatDate(task.periodStart))}</span>${task.recurrence === "repeat" ? `<span>${icon("repeat", 12)} ${repeatIntervalLabel(task)}</span>` : ""}${task.reminderTime ? `<span>${icon("bell", 12)} ${task.reminderDate ? `${formatDate(task.reminderDate)} ` : ""}${escapeHtml(task.reminderTime)}</span>` : ""}${task.deadlineDate && !isLegacySingleDayDeadline(task) ? `<span class="deadline">${icon("calendar-clock", 12)} ${formatDate(task.deadlineDate)}</span>` : ""}</div>
     </div>
     ${!compact && !settled ? `<div class="row-actions"><button class="icon-button" data-action="move-up" data-id="${escapeHtml(task.id)}" aria-label="上移" title="上移">${icon("arrow-up", 15)}</button><button class="icon-button" data-action="move-down" data-id="${escapeHtml(task.id)}" aria-label="下移" title="下移">${icon("arrow-down", 15)}</button><button class="icon-button" data-action="edit" data-id="${escapeHtml(task.id)}" aria-label="编辑任务" title="编辑任务">${icon("pencil", 15)}</button><button class="icon-button" data-action="pass" data-id="${escapeHtml(task.id)}" aria-label="Pass" title="Pass">${icon("skip-forward", 15)}</button><button class="icon-button danger" data-action="delete" data-id="${escapeHtml(task.id)}" aria-label="删除任务" title="删除任务">${icon("trash-2", 15)}</button></div>` : ""}
   </article>`;
@@ -247,7 +262,7 @@ function mainView() {
     .map(([value, label]) => `<option value="${value}" ${editing?.timeType === value ? "selected" : ""}>${label}</option>`).join("");
   const questOptions = [["main", "主线"], ["side", "支线"], ["extra", "外传"]]
     .map(([value, label]) => `<option value="${value}" ${editing?.questLine === value ? "selected" : ""}>${label}</option>`).join("");
-  return `<div class="window-shell">${titlebar()}<div class="workspace">${sidebar()}<main class="main-content">${state.error ? `<div class="error-banner">${icon("triangle-alert", 16)}<span>${escapeHtml(state.error)}</span></div>` : ""}${content}</main></div></div><dialog id="task-dialog"><form method="dialog" id="task-form"><div class="dialog-heading"><div><span class="eyebrow">${editing ? "EDIT TASK" : "NEW TASK"}</span><h2>${editing ? "编辑任务" : "新增任务"}</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="关闭">${icon("x", 18)}</button></div><label class="field-label">任务内容<input name="title" required maxlength="120" autofocus placeholder="下一件要完成的事" value="${escapeHtml(editing?.title || "")}" /></label><div class="field-grid"><label class="field-label">时间范围<select name="timeType">${timeOptions}</select></label><label class="field-label">级别<select name="questLine">${questOptions}</select></label></div><label class="field-label">目标日期<input name="targetDate" type="date" value="${editing?.periodStart || state.snapshot.referenceDate}" required /></label><div class="field-grid"><label class="field-label">提醒时间（可选）<input name="reminderTime" type="time" value="${editing?.reminderTime || ""}" /></label><label class="field-label">提醒日期（闲时提醒必填）<input name="reminderDate" type="date" value="${editing?.reminderDate || ""}" /></label></div><label class="field-label">截止日期（可选）<input name="deadlineDate" type="date" value="${editing?.deadlineDate || ""}" /></label><label class="toggle-row dialog-toggle"><span><strong>重复任务</strong><small>在同一时间范围继续出现</small></span><input name="repeats" type="checkbox" ${editing?.recurrence === "repeat" ? "checked" : ""} /><i></i></label><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>取消</button><button class="button primary" value="default" type="submit">${icon(editing ? "check" : "plus", 15)}<span>${editing ? "保存" : "创建任务"}</span></button></div></form></dialog>`;
+  return `<div class="window-shell">${titlebar()}<div class="workspace">${sidebar()}<main class="main-content">${state.error ? `<div class="error-banner">${icon("triangle-alert", 16)}<span>${escapeHtml(state.error)}</span></div>` : ""}${content}</main></div></div><dialog id="task-dialog"><form method="dialog" id="task-form"><div class="dialog-heading"><div><span class="eyebrow">${editing ? "EDIT TASK" : "NEW TASK"}</span><h2>${editing ? "编辑任务" : "新增任务"}</h2></div><button class="icon-button" type="button" data-close-dialog aria-label="关闭">${icon("x", 18)}</button></div><label class="field-label">任务内容<input name="title" required maxlength="120" autofocus placeholder="下一件要完成的事" value="${escapeHtml(editing?.title || "")}" /></label><div class="field-grid"><label class="field-label">时间范围<select name="timeType">${timeOptions}</select></label><label class="field-label">级别<select name="questLine">${questOptions}</select></label></div><label class="field-label">开始日期（有日期任务必填）<input name="targetDate" type="date" value="${escapeHtml(editing?.periodStart || (editing ? "" : state.snapshot.referenceDate))}" /></label><div class="field-grid"><label class="field-label">提醒时间（可选）<input name="reminderTime" type="time" value="${editing?.reminderTime || ""}" /></label><label class="field-label">提醒日期（闲时提醒必填）<input name="reminderDate" type="date" value="${editing?.reminderDate || ""}" /></label></div><label class="toggle-row dialog-toggle"><span><strong>闹钟提醒</strong><small>${editing ? "由 Android 控制；Windows 编辑时保持原开关" : "仅 Android 使用精确闹钟；Windows 仍按提醒时间通知"}</small></span><input name="alarmEnabled" type="checkbox" ${editing?.alarmEnabled ? "checked" : ""} ${editing ? "disabled" : ""} /><i></i></label><div class="field-grid"><label class="field-label">截止日期（可空；重复时表示系列截止）<input name="deadlineDate" type="date" value="${editing && !isLegacySingleDayDeadline(editing) ? editing.deadlineDate || "" : ""}" /></label><label class="field-label">重复间隔<select name="repeatEveryDays"><option value="1" ${editing?.repeatEveryDays !== 7 ? "selected" : ""}>每天</option><option value="7" ${editing?.repeatEveryDays === 7 ? "selected" : ""}>每 7 天</option></select></label></div><label class="toggle-row dialog-toggle"><span><strong>重复任务</strong><small>按重复间隔推进；截止日为固定系列截止</small></span><input name="repeats" type="checkbox" ${editing?.recurrence === "repeat" ? "checked" : ""} /><i></i></label><div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog>取消</button><button class="button primary" value="default" type="submit">${icon(editing ? "check" : "plus", 15)}<span>${editing ? "保存" : "创建任务"}</span></button></div></form></dialog>`;
 }
 
 function boardView() {
@@ -291,7 +306,12 @@ function bindEvents() {
     target.setSelectionRange(start + token.length, start + token.length);
   }));
   const form = document.querySelector("#task-form");
-  if (form) form.addEventListener("submit", submitTask);
+  if (form) {
+    form.addEventListener("submit", submitTask);
+    form.addEventListener("change", syncTaskScheduleControls);
+    form.elements.reminderTime?.addEventListener("input", syncTaskScheduleControls);
+    syncTaskScheduleControls();
+  }
   document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => document.querySelector("#task-dialog")?.close()));
   const opacity = document.querySelector("#opacity-input");
   if (opacity) opacity.addEventListener("input", () => { document.querySelector("#opacity-value").textContent = `${opacity.value}%`; });
@@ -347,12 +367,75 @@ async function runCommand(command, payload) {
   finally { state.busy = false; }
 }
 
+function syncTaskScheduleControls() {
+  const form = document.querySelector("#task-form");
+  if (!form) return;
+  const timeType = form.elements.timeType.value;
+  const targetInput = form.elements.targetDate;
+  const repeatInput = form.elements.repeats;
+  const intervalInput = form.elements.repeatEveryDays;
+  const alarmInput = form.elements.alarmEnabled;
+  const hasReminder = Boolean(form.elements.reminderTime.value);
+  const isSomeday = timeType === "someday";
+  if (isSomeday) repeatInput.checked = false;
+  repeatInput.disabled = isSomeday;
+  targetInput.required = !isSomeday;
+  targetInput.disabled = isSomeday;
+  if (isSomeday) targetInput.value = "";
+  const intervalApplies = repeatInput.checked && timeType === "day";
+  intervalInput.disabled = !intervalApplies;
+  if (!intervalApplies) intervalInput.value = "1";
+  // 编辑已有任务时只读展示 Android 闹钟状态，提交时也不回写该字段。
+  alarmInput.disabled = Boolean(state.editingTaskId) || !hasReminder;
+  if (!hasReminder) alarmInput.checked = false;
+}
+
 async function submitTask(event) {
   event.preventDefault();
   const data = new FormData(event.currentTarget);
-  const input = { title: data.get("title"), timeType: data.get("timeType"), targetDate: data.get("targetDate"), questLine: data.get("questLine"), repeats: data.get("repeats") === "on", reminderTime: data.get("reminderTime") || null, reminderDate: data.get("reminderDate") || null, deadlineDate: data.get("deadlineDate") || null };
-  const command = state.editingTaskId ? "update_task" : "create_task";
-  if (state.editingTaskId) input.id = state.editingTaskId;
+  const editingTask = state.editingTaskId
+    ? state.snapshot.tasks.find((task) => task.id === state.editingTaskId)
+    : null;
+  const timeType = data.get("timeType");
+  const repeats = data.get("repeats") === "on";
+  const reminderTime = data.get("reminderTime") || null;
+  const targetDate = data.get("targetDate") || null;
+  const repeatEveryDays = repeats && timeType === "day"
+    ? Number(data.get("repeatEveryDays") || 1)
+    : 1;
+  // v2 只能用于 day；legacy 任务默认保持旧排期语义，只有用户显式选择
+  // 7 天间隔时才升级 v2。旧 week/month 或改成这些类型的任务保持旧排期。
+  let scheduleVersion = timeType === "day" ? 2 : null;
+  if (editingTask) {
+    if (timeType !== "day") scheduleVersion = null;
+    else if (editingTask.scheduleVersion === 2 || repeatEveryDays === 7) scheduleVersion = 2;
+    else scheduleVersion = editingTask.scheduleVersion ?? null;
+  }
+  let deadlineDate = data.get("deadlineDate") || null;
+  if (editingTask && !deadlineDate && isLegacySingleDayDeadline(editingTask)) {
+    // 旧 daily 任务把开始日兼作单日截止；隐藏字段时不能把它提交成 null。
+    deadlineDate = targetDate === editingTask.periodStart
+      ? editingTask.deadlineDate
+      : timeType === "day" ? targetDate : null;
+  }
+  const input = {
+    title: data.get("title"),
+    timeType,
+    targetDate,
+    questLine: data.get("questLine"),
+    repeats,
+    reminderTime,
+    reminderDate: data.get("reminderDate") || null,
+    deadlineDate,
+    scheduleVersion,
+    repeatEveryDays,
+  };
+  // 编辑时不提交 alarmEnabled，让仓储保留 Android 写入的开关；新任务仍可设置。
+  if (!editingTask) {
+    input.alarmEnabled = Boolean(reminderTime) && data.get("alarmEnabled") === "on";
+  }
+  const command = editingTask ? "update_task" : "create_task";
+  if (editingTask) input.id = editingTask.id;
   state.editingTaskId = null;
   await runCommand(command, { input });
 }

@@ -14,7 +14,7 @@
 - `schema/backup-plaintext.schema.json`：备份解密后的任务、可选 tombstone 删除屏障与自建服务恢复凭据；不包含 WebDAV 凭据。
 - `fixtures/period-cases.json`：`Asia/Shanghai` 跨日、周、月边界。
 - `fixtures/task-payloads.json`：任务正文和历史状态样例。
-- `fixtures/task-validation-cases.json`：Wire v1 时区、数值上限与周期起点的跨端正反例。
+- `fixtures/task-validation-cases.json`：Wire v1 时区、数值上限、周期起点与可选排期字段的跨端正反例。
 - `fixtures/sync-request.json`：增量同步请求样例。
 - `fixtures/webdav-operation.json`：WebDAV 操作对象样例。
 - `fixtures/webdav-setup-link.json`：WebDAV 配置深链的脱敏字段向量，不包含真实账号、应用密码或密钥。
@@ -37,6 +37,26 @@
 - `vaultKeyEnvelope.ciphertext` 为 32 字节 vaultKey 加 16 字节 AES-GCM 标签（48 字节），`nonce` 为 12 字节，均使用无填充 Base64URL。
 - 备份口令先做 Unicode NFKC 规范化，再以 UTF-8 字节执行 PBKDF2-HMAC-SHA256。
 - 服务端 HTTP 成功外层 `ok/data/requestId` 不在 `sync.schema.json` 中；客户端仍必须验证该 envelope。
+
+## 任务排期 v2（可选字段）
+
+新客户端写任务时使用以下可选字段；旧客户端不发送时保持旧语义，`protocolVersion` 仍为 `1`。
+
+- `scheduleVersion`: `2`；缺失或 `null` 表示旧排期。
+- `repeatEveryDays`: 重复任务的间隔天数，只能是 `1` 或 `7`，缺省为 `1`；一次性任务必须为 `1`。
+- `alarmEnabled`: 是否启用精确闹钟，缺省 `false`；为 `true` 时必须同时有 `reminderTime`。Windows 只透传并保留该字段，通知仍按提醒时间触发；精确闹钟由 Android 实现。
+
+规则：
+
+- `scheduleVersion = 2` 仅用于 `timeType = day`，且必须有 `periodStart`，一次性与重复任务相同。
+- 旧 `week`/`month`/`someday` 任务继续使用缺失或 `null` 的 `scheduleVersion`，不得升级为 2。
+- `deadlineDate` 可空：一次性任务表示自身结束日，重复任务表示固定的系列截止日；两者为 `null` 时都表示无限持续，截止日含当天。
+- v2 的 `day` 重复任务按 `repeatEveryDays` 推进；旧 `daily` 任务导入时保持旧 ID 和旧状态，首次结算只生成当前一期，不补造历史。
+- 结算自动放弃的 `settledAt` 取 occurrence 窗口最后一天的上海 `00:00`；`updatedAt` 取该值与原有值的较大者，不回退。同日完成不补当前期。
+- 旧 `daily` 任务的单日或无截止语义视为无限；旧长区间的 `end` 视为系列截止，不改写历史任务 ID。
+- 删除或取消过的周期是屏障：结算不得恢复已删除实例，也不得跨过删除点继续生成。
+- `reminderDate` 是重复系列的提醒相位。正偏移（晚于 `periodStart`）表示系列首次通知日；Android、macOS 与 Rust 共享核心按同一规则结算：保留尚未到来的首个通知日，它过去后再按 occurrence 间隔推进，保证通知对应当天真实未完成实例。负偏移保持原提前量，首期已过不补发。
+- 旧 `once`、`someday` 任务可继续导入；不发送新字段时行为不变。
 
 ## 本地校验
 

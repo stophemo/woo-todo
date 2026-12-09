@@ -94,6 +94,12 @@ enum RepositoryRequest {
         reminder_date: Option<NaiveDate>,
         #[serde(default)]
         deadline_date: Option<NaiveDate>,
+        #[serde(default)]
+        schedule_version: Option<u8>,
+        #[serde(default)]
+        repeat_every_days: Option<u8>,
+        #[serde(default)]
+        alarm_enabled: Option<bool>,
         now: i64,
     },
     Update {
@@ -108,6 +114,12 @@ enum RepositoryRequest {
         reminder_date: Option<NaiveDate>,
         #[serde(default)]
         deadline_date: Option<NaiveDate>,
+        #[serde(default)]
+        schedule_version: Option<u8>,
+        #[serde(default)]
+        repeat_every_days: Option<u8>,
+        #[serde(default)]
+        alarm_enabled: Option<bool>,
         now: i64,
     },
     Complete {
@@ -269,8 +281,11 @@ fn call_repository(
             reminder_time,
             reminder_date,
             deadline_date,
+            schedule_version,
+            repeat_every_days,
+            alarm_enabled,
             now,
-        } => serialize(repository.create(
+        } => serialize(repository.create_with_schedule(
             &title,
             time_type,
             target_date,
@@ -280,6 +295,9 @@ fn call_repository(
             reminder_date,
             deadline_date,
             now,
+            schedule_version,
+            repeat_every_days.unwrap_or(1),
+            alarm_enabled.unwrap_or(false),
         )?),
         RepositoryRequest::Update {
             id,
@@ -291,19 +309,35 @@ fn call_repository(
             reminder_time,
             reminder_date,
             deadline_date,
+            schedule_version,
+            repeat_every_days,
+            alarm_enabled,
             now,
-        } => serialize(repository.update(
-            &id,
-            &title,
-            time_type,
-            target_date,
-            quest_line,
-            repeats,
-            reminder_time,
-            reminder_date,
-            deadline_date,
-            now,
-        )?),
+        } => {
+            let existing = repository.find(&id)?;
+            serialize(
+                repository.update_with_schedule(
+                    &id,
+                    &title,
+                    time_type,
+                    target_date,
+                    quest_line,
+                    repeats,
+                    reminder_time,
+                    reminder_date,
+                    deadline_date,
+                    now,
+                    schedule_version
+                        .or_else(|| existing.as_ref().and_then(|task| task.schedule_version)),
+                    repeat_every_days
+                        .or_else(|| existing.as_ref().map(|task| task.repeat_every_days))
+                        .unwrap_or(1),
+                    alarm_enabled
+                        .or_else(|| existing.as_ref().map(|task| task.alarm_enabled))
+                        .unwrap_or(false),
+                )?,
+            )
+        }
         RepositoryRequest::Complete { id, now } => serialize(repository.complete(&id, now)?),
         RepositoryRequest::ReopenCompleted {
             id,

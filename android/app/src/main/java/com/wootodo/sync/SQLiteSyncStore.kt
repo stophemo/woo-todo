@@ -9,6 +9,7 @@ import com.wootodo.data.TaskEntity
 import com.wootodo.domain.TaskCategories
 import com.wootodo.domain.TaskCategory
 import com.wootodo.domain.TaskRecurrence
+import com.wootodo.domain.TaskScheduleRules
 import com.wootodo.domain.TaskStatus
 import java.nio.charset.StandardCharsets
 import java.time.LocalDate
@@ -1155,6 +1156,9 @@ private fun removeMatchingTrashRows(
         AND IFNULL(deadline_date, '') = IFNULL(?, '')
         AND IFNULL(reminder_time, '') = IFNULL(?, '')
         AND IFNULL(reminder_date, '') = IFNULL(?, '')
+        AND IFNULL(CAST(schedule_version AS TEXT), '') = ?
+        AND repeat_every_days = ?
+        AND alarm_enabled = ?
         """.trimIndent(),
         arrayOf(
             task.seriesId,
@@ -1168,6 +1172,9 @@ private fun removeMatchingTrashRows(
             task.deadlineDate ?: "",
             task.reminderTime ?: "",
             task.reminderDate ?: "",
+            task.scheduleVersion?.toString() ?: "",
+            task.repeatEveryDays.toString(),
+            if (task.alarmEnabled) "1" else "0",
         ),
     )
 }
@@ -1182,6 +1189,9 @@ private fun liveTaskMatches(database: SQLiteDatabase, task: TaskEntity): Boolean
         AND IFNULL(deadline_date, '') = IFNULL(?, '')
         AND IFNULL(reminder_time, '') = IFNULL(?, '')
         AND IFNULL(reminder_date, '') = IFNULL(?, '')
+        AND IFNULL(CAST(schedule_version AS TEXT), '') = ?
+        AND repeat_every_days = ?
+        AND alarm_enabled = ?
     """.trimIndent()
     return database.query(
         "tasks",
@@ -1199,6 +1209,9 @@ private fun liveTaskMatches(database: SQLiteDatabase, task: TaskEntity): Boolean
             payload.deadlineDate ?: "",
             payload.reminderTime ?: "",
             payload.reminderDate ?: "",
+            payload.scheduleVersion?.toString() ?: "",
+            payload.repeatEveryDays.toString(),
+            if (payload.alarmEnabled) "1" else "0",
         ),
         null,
         null,
@@ -1353,20 +1366,33 @@ private fun Cursor.toTaskEntity(): TaskEntity {
         if (isNull(index)) null else LocalDate.parse(getString(index))
     }
     val timeType = getString(getColumnIndexOrThrow("time_type")).lowercase()
+    val scheduleVersion = getColumnIndex("schedule_version").let { index ->
+        if (index < 0 || isNull(index)) null else getInt(index)
+    }
     val defaultEnd = when (timeType) {
         "day" -> start
         "week" -> start?.plusDays(6)
         "month" -> start?.let { YearMonth.from(it).atEndOfMonth() }
         else -> null
     }
-    val end = when {
-        start == null && deadline == null -> null
-        start == null -> deadline
-        deadline == null -> defaultEnd ?: start
-        defaultEnd == null -> maxOf(start, deadline)
-        else -> maxOf(defaultEnd, deadline)
+    val end = if (scheduleVersion == TaskScheduleRules.VERSION && start != null) {
+        deadline
+    } else {
+        when {
+            start == null && deadline == null -> null
+            start == null -> deadline
+            deadline == null -> defaultEnd ?: start
+            defaultEnd == null -> maxOf(start, deadline)
+            else -> maxOf(defaultEnd, deadline)
+        }
     }
     val effectiveStart = if (start == null && end != null) end else start
+    val repeatEveryDays = getColumnIndex("repeat_every_days").let { index ->
+        if (index < 0) TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS else getInt(index)
+    }
+    val alarmEnabled = getColumnIndex("alarm_enabled").let { index ->
+        index >= 0 && getInt(index) != 0
+    }
     val parsedReminderDate = getColumnIndexOrThrow("reminder_date").let { index ->
         if (isNull(index)) null else LocalDate.parse(getString(index))
     }
@@ -1393,10 +1419,13 @@ private fun Cursor.toTaskEntity(): TaskEntity {
             }
         },
         recurrence = TaskRecurrence.fromRaw(getString(getColumnIndexOrThrow("recurrence"))),
+        scheduleVersion = scheduleVersion,
+        repeatEveryDays = repeatEveryDays,
+        alarmEnabled = alarmEnabled,
     )
 }
 
-private fun TaskEntity.toContentValues(): ContentValues = ContentValues(15).apply {
+private fun TaskEntity.toContentValues(): ContentValues = ContentValues(18).apply {
     put("id", id)
     put("series_id", seriesId)
     put("title", title)
@@ -1415,17 +1444,20 @@ private fun TaskEntity.toContentValues(): ContentValues = ContentValues(15).appl
     if (reminderTime == null) putNull("reminder_time") else put("reminder_time", reminderTime.toString())
     if (reminderDate == null) putNull("reminder_date") else put("reminder_date", reminderDate.toString())
     if (endDate == null) putNull("deadline_date") else put("deadline_date", endDate.toString())
+    if (scheduleVersion == null) putNull("schedule_version") else put("schedule_version", scheduleVersion)
+    put("repeat_every_days", repeatEveryDays)
+    put("alarm_enabled", if (alarmEnabled) 1 else 0)
 }
 
 fun TaskEntity.toWirePayload(): TaskInstancePayload {
+    val v2 = scheduleVersion == TaskScheduleRules.VERSION
     val start = startDate ?: endDate
-    val end = endDate ?: startDate
-    val ranged = start != null && end != null
+    val end = if (v2) endDate else endDate ?: startDate
     return TaskInstancePayload(
         id = id,
         seriesId = seriesId,
         title = title,
-        timeType = if (ranged) WireTimeType.DAY else WireTimeType.SOMEDAY,
+        timeType = if (start != null) WireTimeType.DAY else WireTimeType.SOMEDAY,
         periodStart = start?.toString(),
         deadlineDate = end?.toString(),
         timezone = WIRE_FIXED_TIMEZONE,
@@ -1442,6 +1474,9 @@ fun TaskEntity.toWirePayload(): TaskInstancePayload {
         settledAt = settledAt,
         reminderTime = if (start != null || reminderDate != null) reminderTime?.toString() else null,
         reminderDate = reminderDate?.toString(),
+        scheduleVersion = scheduleVersion,
+        repeatEveryDays = repeatEveryDays,
+        alarmEnabled = alarmEnabled,
     )
 }
 
@@ -1450,18 +1485,23 @@ fun TaskInstancePayload.toTaskEntity(): TaskEntity {
     require(sortOrder <= Int.MAX_VALUE) { "sortOrder 超出 Android 范围" }
     val start = periodStart?.let(LocalDate::parse)
     val deadline = deadlineDate?.let(LocalDate::parse)
+    val v2 = scheduleVersion == TaskScheduleRules.VERSION
     val defaultEnd = when (timeType) {
         WireTimeType.DAY -> start
         WireTimeType.WEEK -> start?.plusDays(6)
         WireTimeType.MONTH -> start?.let { YearMonth.from(it).atEndOfMonth() }
         WireTimeType.SOMEDAY -> null
     }
-    val end = when {
-        start == null && deadline == null -> null
-        start == null -> deadline
-        deadline == null -> defaultEnd ?: start
-        defaultEnd == null -> maxOf(start, deadline)
-        else -> maxOf(defaultEnd, deadline)
+    val end = if (v2 && start != null) {
+        deadline
+    } else {
+        when {
+            start == null && deadline == null -> null
+            start == null -> deadline
+            deadline == null -> defaultEnd ?: start
+            defaultEnd == null -> maxOf(start, deadline)
+            else -> maxOf(defaultEnd, deadline)
+        }
     }
     val effectiveStart = if (start == null && end != null) end else start
     return TaskEntity(
@@ -1487,6 +1527,9 @@ fun TaskInstancePayload.toTaskEntity(): TaskEntity {
         } else {
             TaskRecurrence.ONCE
         },
+        scheduleVersion = scheduleVersion,
+        repeatEveryDays = repeatEveryDays,
+        alarmEnabled = alarmEnabled,
     )
 }
 

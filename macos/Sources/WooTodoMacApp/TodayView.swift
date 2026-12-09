@@ -44,7 +44,8 @@ struct TodayView: View {
                     endDate: input.endDate,
                     reminderTime: input.reminderTime,
                     reminderDate: input.reminderDate,
-                    recurrence: input.recurrence
+                    recurrence: input.recurrence,
+                    alarmEnabled: input.alarmEnabled
                 )
             }
         }
@@ -63,7 +64,8 @@ struct TodayView: View {
                     endDate: input.endDate,
                     reminderTime: input.reminderTime,
                     reminderDate: input.reminderDate,
-                    recurrence: input.recurrence
+                    recurrence: input.recurrence,
+                    alarmEnabled: input.alarmEnabled
                 )
             }
         }

@@ -1,5 +1,7 @@
 package com.wootodo.sync
 
+import com.wootodo.domain.TaskScheduleRules
+
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -539,6 +541,15 @@ object BackupPackageCodec {
                     "$path.settledAt",
                     0..WIRE_MAXIMUM_SAFE_INTEGER,
                 ),
+                scheduleVersion = root.optionalNullableInt(
+                    "scheduleVersion",
+                    "$path.scheduleVersion",
+                ),
+                repeatEveryDays = root.optionalNullableInt(
+                    "repeatEveryDays",
+                    "$path.repeatEveryDays",
+                ) ?: TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
+                alarmEnabled = root.optionalBoolean("alarmEnabled", "$path.alarmEnabled"),
             )
         } catch (error: BackupPackageException) {
             throw error
@@ -650,6 +661,15 @@ object BackupPackageCodec {
         if (task.deadlineDate != null) {
             append(",\"deadlineDate\":").appendJsonString(task.deadlineDate)
         }
+        if (task.scheduleVersion != null) {
+            append(",\"scheduleVersion\":").append(task.scheduleVersion)
+        }
+        if (task.repeatEveryDays != TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS) {
+            append(",\"repeatEveryDays\":").append(task.repeatEveryDays)
+        }
+        if (task.alarmEnabled) {
+            append(",\"alarmEnabled\":true")
+        }
         append(",\"settledAt\":").append(task.settledAt ?: "null")
         append(",\"sortOrder\":").append(task.sortOrder)
         append(",\"state\":").appendJsonString(task.state.value)
@@ -672,7 +692,10 @@ object BackupPackageCodec {
         "createdAt", "updatedAt", "settledAt",
     )
     // deadlineDate 与 reminderTime/reminderDate 一样是可选字段：旧备份缺少时等同 null。
-    private val TASK_OPTIONAL_KEYS = setOf("reminderTime", "reminderDate", "deadlineDate")
+    private val TASK_OPTIONAL_KEYS = setOf(
+        "reminderTime", "reminderDate", "deadlineDate",
+        "scheduleVersion", "repeatEveryDays", "alarmEnabled",
+    )
     private val TOMBSTONE_KEYS = setOf("protocolVersion", "entityType", "id", "deletedAt")
     private val CREDENTIAL_KEYS =
         setOf("endpoint", "vaultId", "deviceId", "deviceToken", "vaultKey")
@@ -826,6 +849,20 @@ private fun StrictJsonObject.optionalArray(key: String, field: String): List<Str
     when (val value = values[key]) {
         null -> emptyList()
         is StrictJsonArray -> value.values
+        else -> invalidFile(field)
+    }
+
+private fun StrictJsonObject.optionalNullableInt(key: String, field: String): Int? =
+    if (values.containsKey(key)) {
+        int(key, field, 0..Int.MAX_VALUE)
+    } else {
+        null
+    }
+
+private fun StrictJsonObject.optionalBoolean(key: String, field: String): Boolean =
+    when (val value = values[key]) {
+        null, StrictJsonNull -> false
+        is StrictJsonBoolean -> value.value
         else -> invalidFile(field)
     }
 

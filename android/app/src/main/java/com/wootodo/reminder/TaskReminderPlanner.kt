@@ -2,6 +2,7 @@ package com.wootodo.reminder
 
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskDateRules
+import com.wootodo.domain.TaskRecurrence
 import com.wootodo.domain.TaskStatus
 import java.time.Instant
 import java.time.ZoneId
@@ -9,6 +10,8 @@ import java.time.ZoneId
 internal data class TaskReminderAlarm(
     val taskId: String,
     val triggerAt: Instant,
+    /** true 时使用 setAlarmClock 和闹钟铃声 channel；权限缺失时降级为普通提醒。 */
+    val useAlarmClock: Boolean = false,
 ) {
     val triggerMillis: Long get() = triggerAt.toEpochMilli()
 }
@@ -30,14 +33,51 @@ internal object TaskReminderPlanner {
         deletedTaskIds: Set<String> = emptySet(),
         now: Instant = Instant.now(),
         zoneId: ZoneId = TaskDateRules.zoneId,
+        exactAlarmAllowed: Boolean = false,
     ): List<TaskReminderAlarm> {
-        val actualIds = tasks.mapTo(mutableSetOf()) { it.id }
+        val deletedIds = deletedTaskIds.mapTo(mutableSetOf()) { it.lowercase() }
+        val actualIds = tasks
+            .filterNot { it.id.lowercase() in deletedIds }
+            .mapTo(mutableSetOf()) { it.id }
         val alarms = linkedMapOf<String, TaskReminderAlarm>()
+        // 同一 series 同一天只保留一条提醒。真实实例优先，并选 updatedAt
+        // 最新的一条；投影随后加入时会被这个键挡住。
+        val seriesFireDays = mutableSetOf<String>()
+
+        fun seriesFireKey(task: Task): String? {
+            if (task.recurrence != TaskRecurrence.DAILY) return null
+            val day = task.reminderDate ?: task.startDate ?: return null
+            return "${task.seriesId.lowercase()}|$day"
+        }
+
+        val preferredActualId = mutableMapOf<String, String>()
+        tasks.forEach { task ->
+            if (task.status != TaskStatus.PENDING || task.id.lowercase() in deletedIds) {
+                return@forEach
+            }
+            val key = seriesFireKey(task) ?: return@forEach
+            val existingId = preferredActualId[key]
+            val existing = existingId?.let { id -> tasks.firstOrNull { it.id == id } }
+            if (existing == null || task.updatedAt > existing.updatedAt ||
+                (task.updatedAt == existing.updatedAt && task.id < existing.id)
+            ) {
+                preferredActualId[key] = task.id
+            }
+        }
 
         tasks.forEach { task ->
+            if (task.id.lowercase() in deletedIds) return@forEach
             if (task.status == TaskStatus.PENDING) {
+                val key = seriesFireKey(task)
+                if (key != null && preferredActualId[key] != task.id) return@forEach
                 TaskReminderPolicy.triggerAt(task, zoneId)?.let { trigger ->
-                    alarms.putIfAbsent(task.id, TaskReminderAlarm(task.id, trigger))
+                    seriesFireKey(task)?.let { key ->
+                        if (!seriesFireDays.add(key)) return@let
+                    }
+                    alarms.putIfAbsent(
+                        task.id,
+                        TaskReminderAlarm(task.id, trigger, task.alarmEnabled && exactAlarmAllowed),
+                    )
                 }
             }
         }
@@ -46,7 +86,17 @@ internal object TaskReminderPlanner {
             // 真实实例优先；同一天的随机初始 id 或已落库的确定性 id 都不再伪造投影。
             if (projected.task.id in actualIds) return@forEach
             TaskReminderPolicy.triggerAt(projected.task, zoneId)?.let { trigger ->
-                alarms.putIfAbsent(projected.task.id, TaskReminderAlarm(projected.task.id, trigger))
+                seriesFireKey(projected.task)?.let { key ->
+                    if (!seriesFireDays.add(key)) return@let
+                }
+                alarms.putIfAbsent(
+                    projected.task.id,
+                    TaskReminderAlarm(
+                        projected.task.id,
+                        trigger,
+                        projected.task.alarmEnabled && exactAlarmAllowed,
+                    ),
+                )
             }
         }
         return alarms.values.toList()
@@ -66,8 +116,15 @@ internal object TaskReminderPlanner {
         zoneId: ZoneId = TaskDateRules.zoneId,
         lateGraceMillis: Long = TaskReminderPolicy.LATE_DELIVERY_GRACE_MILLIS,
         deletedTaskIds: Set<String> = emptySet(),
+        exactAlarmAllowed: Boolean = false,
     ): TaskReminderReconciliation {
-        val planned = plan(tasks, deletedTaskIds, now, zoneId)
+        val planned = plan(
+            tasks = tasks,
+            deletedTaskIds = deletedTaskIds,
+            now = now,
+            zoneId = zoneId,
+            exactAlarmAllowed = exactAlarmAllowed,
+        )
         val plannedIds = planned.mapTo(mutableSetOf()) { it.taskId }
         val nowMillis = now.toEpochMilli()
         val alarmsToSet = mutableListOf<TaskReminderAlarm>()

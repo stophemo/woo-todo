@@ -126,11 +126,15 @@ struct MCPServerTests {
         #expect(repository.categories.contains { $0.name == "工作" })
     }
 
-    @Test("add_task 支持无任务日期的显式提醒")
-    func addTaskWithReminderDateOnly() async throws {
+    @Test("add_task 未提供任务日期时默认今天，并支持显式提醒日期")
+    func addTaskDefaultsToTodayWithReminderDate() async throws {
         let repository = MCPTestRepository()
         let store = TodayStore(repository: repository)
-        let handler = makeHandler(store: store, repository: repository)
+        let handler = makeHandler(
+            store: store,
+            repository: repository,
+            now: { testNow }
+        )
         let added = try await callTool(
             "add_task",
             arguments: [
@@ -142,7 +146,8 @@ struct MCPServerTests {
         )
         let addedTask = try task(in: added)
         let id = try #require(addedTask["id"] as? String)
-        #expect(addedTask["startDate"] is NSNull)
+        #expect(addedTask["startDate"] as? String == "2026-11-19")
+        #expect(addedTask["endDate"] is NSNull)
         #expect(addedTask["reminderDate"] as? String == "2026-11-20")
         #expect(addedTask["reminderTime"] as? String == "09:30")
 
@@ -153,7 +158,7 @@ struct MCPServerTests {
         )
         let editedTask = try task(in: edited)
         #expect(editedTask["title"] as? String == "只改标题")
-        #expect(editedTask["startDate"] is NSNull)
+        #expect(editedTask["startDate"] as? String == "2026-11-19")
         #expect(editedTask["reminderDate"] as? String == "2026-11-20")
         #expect(editedTask["reminderTime"] as? String == "09:30")
     }
@@ -205,12 +210,14 @@ struct MCPServerTests {
     func updateTaskRejectsReminderTimeWithoutDate() async throws {
         let repository = MCPTestRepository()
         let handler = makeHandler(repository: repository, now: { testNow })
-        let added = try await callTool(
-            "add_task",
-            arguments: ["title": "无日期任务"],
-            handler: handler
+        let legacy = try TodoTask(
+            title: "旧无日期任务",
+            categoryID: TaskCategory.inboxID,
+            createdAt: testNow,
+            updatedAt: testNow
         )
-        let id = try #require(try task(in: added)["id"] as? String)
+        repository.tasks = [legacy]
+        let id = legacy.id.uuidString
 
         let rejected = try await callTool(
             "update_task",
@@ -234,12 +241,14 @@ struct MCPServerTests {
     func updateTaskRejectsReminderDateWithoutTime() async throws {
         let repository = MCPTestRepository()
         let handler = makeHandler(repository: repository, now: { testNow })
-        let added = try await callTool(
-            "add_task",
-            arguments: ["title": "无日期任务"],
-            handler: handler
+        let legacy = try TodoTask(
+            title: "旧无日期任务",
+            categoryID: TaskCategory.inboxID,
+            createdAt: testNow,
+            updatedAt: testNow
         )
-        let id = try #require(try task(in: added)["id"] as? String)
+        repository.tasks = [legacy]
+        let id = legacy.id.uuidString
 
         let rejected = try await callTool(
             "update_task",
@@ -282,7 +291,7 @@ struct MCPServerTests {
             ))!
         )
         #expect(saved.startDate == day)
-        #expect(saved.endDate == day)
+        #expect(saved.endDate == nil)
 
         let id = try #require(addedTask["id"] as? String)
         let updated = try await callTool(
@@ -294,7 +303,85 @@ struct MCPServerTests {
         #expect(updatedPayload["startDate"] as? String == "2026-11-18")
         #expect(updatedPayload["endDate"] is NSNull)
         let moved = try #require(repository.tasks.first)
-        #expect(moved.endDate == moved.startDate)
+        #expect(moved.endDate == nil)
+    }
+
+    @Test("update_task 同时更新任务日期与截止日期时按最终日期对校验")
+    func updateTaskValidatesFinalDatePair() async throws {
+        let repository = MCPTestRepository()
+        let handler = makeHandler(repository: repository, now: { testNow })
+        let added = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "调整排期",
+                "startDate": "2026-11-20",
+                "endDate": "2026-11-21",
+            ],
+            handler: handler
+        )
+        let id = try #require(try task(in: added)["id"] as? String)
+
+        // 新开始日晚于旧截止日，但同时提供了更晚的新截止日，应按最终日期对通过。
+        let moved = try await callTool(
+            "update_task",
+            arguments: [
+                "taskId": id,
+                "startDate": "2026-11-23",
+                "endDate": "2026-11-25",
+            ],
+            handler: handler
+        )
+        #expect(!moved.isError, "\(moved.text)")
+        let movedTask = try task(in: moved)
+        #expect(movedTask["startDate"] as? String == "2026-11-23")
+        #expect(movedTask["endDate"] as? String == "2026-11-25")
+        #expect(repository.tasks.first?.startDate == day("2026-11-23"))
+        #expect(repository.tasks.first?.endDate == day("2026-11-25"))
+
+        let invalid = try await callTool(
+            "update_task",
+            arguments: [
+                "taskId": id,
+                "startDate": "2026-11-27",
+                "endDate": "2026-11-26",
+            ],
+            handler: handler
+        )
+        #expect(invalid.isError)
+        #expect(invalid.text.contains("任务日期不能晚于截止日期"))
+        #expect(repository.tasks.first?.startDate == day("2026-11-23"))
+        #expect(repository.tasks.first?.endDate == day("2026-11-25"))
+    }
+
+    @Test("update_task 修改旧 v1 每日任务标题不会升级为单日截止")
+    func updateLegacyDailyTitleKeepsNoDeadline() async throws {
+        let repository = MCPTestRepository()
+        var legacy = try TodoTask(
+            title: "旧每日",
+            categoryID: TaskCategory.inboxID,
+            startDate: day("2026-11-19"),
+            endDate: day("2026-11-19"),
+            createdAt: testNow,
+            updatedAt: testNow,
+            recurrence: .daily,
+            scheduleVersion: 1
+        )
+        // 模拟备份恢复等绕过构造器归一化的旧 v1 原始记录。
+        legacy.endDate = legacy.startDate
+        repository.tasks = [legacy]
+        let handler = makeHandler(repository: repository, now: { testNow })
+
+        let updated = try await callTool(
+            "update_task",
+            arguments: ["taskId": legacy.id.uuidString, "title": "改过标题的旧每日"],
+            handler: handler
+        )
+        #expect(!updated.isError, "\(updated.text)")
+        let payload = try task(in: updated)
+        #expect(payload["title"] as? String == "改过标题的旧每日")
+        #expect(payload["endDate"] is NSNull)
+        #expect(payload["scheduleVersion"] as? Int == 2)
+        #expect(repository.tasks.first?.endDate == nil)
     }
 
     @Test("add_task 和 update_task 支持每天重复")
@@ -306,13 +393,16 @@ struct MCPServerTests {
             arguments: [
                 "title": "检查库存",
                 "startDate": "2026-11-20",
-                "endDate": "2026-11-20",
                 "recurrence": "daily",
             ],
             handler: handler
         )
         let addedTask = try task(in: added)
         #expect(addedTask["recurrence"] as? String == "daily")
+        #expect(addedTask["endDate"] is NSNull)
+        #expect(addedTask["scheduleVersion"] as? Int == 2)
+        #expect(addedTask["repeatEveryDays"] as? Int == 1)
+        #expect(addedTask["alarmEnabled"] as? Bool == false)
         let id = try #require(addedTask["id"] as? String)
 
         let invalid = try await callTool(
@@ -332,6 +422,99 @@ struct MCPServerTests {
             handler: handler
         )
         #expect(try task(in: updated)["recurrence"] as? String == "once")
+    }
+
+    @Test("list_tasks 正确显示旧排期任务的字段")
+    func listLegacyScheduleFields() async throws {
+        let repository = MCPTestRepository()
+        let legacy = try TodoTask(
+            title: "旧跨天重复",
+            categoryID: TaskCategory.inboxID,
+            startDate: day("2026-11-19"),
+            endDate: day("2026-11-20"),
+            createdAt: testNow,
+            updatedAt: testNow,
+            recurrence: .daily,
+            scheduleVersion: 1
+        )
+        repository.tasks = [legacy]
+        let store = TodayStore(repository: repository, now: { testNow })
+        store.reload()
+        let handler = makeHandler(store: store, repository: repository, now: { testNow })
+
+        let response = try await callTool("list_tasks", arguments: [:], handler: handler)
+        #expect(!response.isError, "\(response.text)")
+        let listed = try #require(try tasks(in: response).first)
+        #expect(listed["scheduleVersion"] as? Int == 1)
+        #expect(listed["repeatEveryDays"] as? Int == 1)
+        #expect(listed["alarmEnabled"] as? Bool == false)
+        #expect(listed["endDate"] as? String == "2026-11-20")
+    }
+
+    @Test("add_task 支持每周、固定截止和 Android 系统闹钟")
+    func addWeeklyTaskWithDeadlineAndAlarm() async throws {
+        let repository = MCPTestRepository()
+        let handler = makeHandler(repository: repository, now: { testNow })
+        let added = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "每周复盘",
+                "startDate": "2026-11-20",
+                "endDate": "2026-12-31",
+                "recurrence": "weekly",
+                "repeatEveryDays": 7,
+                "reminderTime": "09:30",
+                "alarmEnabled": true,
+            ],
+            handler: handler
+        )
+        let payload = try task(in: added)
+        #expect(payload["scheduleVersion"] as? Int == 2)
+        #expect(payload["recurrence"] as? String == "weekly")
+        #expect(payload["repeatEveryDays"] as? Int == 7)
+        #expect(payload["alarmEnabled"] as? Bool == true)
+        let stored = try #require(repository.tasks.first)
+        #expect(stored.endDate == day("2026-12-31"))
+        #expect(stored.repeatEveryDays == 7)
+        #expect(stored.alarmEnabled)
+
+        let edited = try await callTool(
+            "update_task",
+            arguments: ["taskId": stored.id.uuidString, "alarmEnabled": false],
+            handler: handler
+        )
+        #expect(try task(in: edited)["alarmEnabled"] as? Bool == false)
+        #expect(repository.tasks.first?.alarmEnabled == false)
+    }
+
+    @Test("repeatEveryDays 必须匹配重复周期，alarmEnabled 必须有提醒时间")
+    func validatesScheduleArguments() async throws {
+        let repository = MCPTestRepository()
+        let handler = makeHandler(repository: repository, now: { testNow })
+        let mismatch = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "错误周期",
+                "startDate": "2026-11-20",
+                "recurrence": "weekly",
+                "repeatEveryDays": 1,
+            ],
+            handler: handler
+        )
+        #expect(mismatch.isError)
+
+        let missingReminder = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "缺少提醒",
+                "startDate": "2026-11-20",
+                "recurrence": "daily",
+                "alarmEnabled": true,
+            ],
+            handler: handler
+        )
+        #expect(missingReminder.isError)
+        #expect(repository.tasks.isEmpty)
     }
 
     @Test("非法日期返回工具错误且不写入任务")
@@ -745,7 +928,7 @@ struct MCPServerTests {
         )
         #expect(try task(in: untagged)["tag"] as? String == "未分类")
 
-        let cleared = try await callTool(
+        let rejectedClear = try await callTool(
             "update_task",
             arguments: [
                 "taskId": id,
@@ -754,14 +937,22 @@ struct MCPServerTests {
             ],
             handler: handler
         )
+        #expect(rejectedClear.isError)
+
+        let cleared = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "endDate": NSNull()],
+            handler: handler
+        )
         let clearedTask = try task(in: cleared)
-        #expect(clearedTask["startDate"] is NSNull)
+        #expect(clearedTask["startDate"] as? String == "2026-11-18")
         #expect(clearedTask["endDate"] is NSNull)
-        #expect(clearedTask["reminderTime"] is NSNull)
+        #expect(clearedTask["reminderTime"] as? String == "09:30")
         let stored = try #require(repository.tasks.first)
-        #expect(stored.startDate == nil)
+        #expect(stored.startDate == day("2026-11-18"))
         #expect(stored.endDate == nil)
-        #expect(stored.reminderTime == nil)
+        let expectedReminder = try TaskReminderTime(hour: 9, minute: 30)
+        #expect(stored.reminderTime == expectedReminder)
 
         _ = try await callTool(
             "complete_task",

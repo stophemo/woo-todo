@@ -144,7 +144,6 @@ struct TaskReminderSchedulePolicyTests {
             categoryID: "main",
             status: .completed,
             startDate: day("2026-07-01"),
-            endDate: day("2026-07-30"),
             reminderTime: TaskReminderTime(hour: 19, minute: 0),
             reminderDate: day("2026-06-01"),
             completedAt: day("2026-07-30"),
@@ -156,17 +155,17 @@ struct TaskReminderSchedulePolicyTests {
             now: now
         )
 
-        // 跨度为 30 天：index 3 的任务日期从 9 月 29 日开始，但提醒日是 8 月 30 日。
+        // 系列无截止；投影保持 60 天提醒偏移，并从今天附近的 trigger 开始。
         let candidate = try #require(candidates.first)
-        #expect(candidates.count == 1)
-        #expect(candidate.task.startDate == day("2026-09-29"))
-        #expect(candidate.task.endDate == day("2026-10-28"))
-        #expect(candidate.task.reminderDate == day("2026-08-30"))
+        #expect(candidates.count == 8)
+        #expect(candidate.task.startDate == day("2026-09-25"))
+        #expect(candidate.task.endDate == nil)
+        #expect(candidate.task.reminderDate == day("2026-08-26"))
         #expect(candidate.task.status == .pending)
-        #expect(candidate.fireDate == at("2026-08-30", hour: 19))
+        #expect(candidate.fireDate == at("2026-08-26", hour: 19))
         #expect(candidate.task.id == RecurringTaskSettler.occurrenceID(
             seriesID: task.seriesID,
-            startDate: day("2026-09-29")
+            startDate: day("2026-09-25")
         ))
     }
 
@@ -235,7 +234,8 @@ struct TaskReminderSchedulePolicyTests {
         )
 
         #expect(candidates.count == 1)
-        #expect(candidates.first?.task.id == current.id)
+        // 同一天的多条实例按更新时间和 id 稳定择优，后写入的实例成为当前期。
+        #expect(candidates.first?.task.id == duplicate.id)
     }
 
     @Test func stopsProjectionAtTombstonedOccurrence() throws {
@@ -261,14 +261,13 @@ struct TaskReminderSchedulePolicyTests {
         #expect(candidates.isEmpty)
     }
 
-    @Test func ignoresCompletedTaskCoveringNow() throws {
+    @Test func completedCurrentOccurrenceProjectsTomorrow() throws {
         let now = at("2026-11-22", hour: 8)
         let task = try TodoTask(
             title: "旧项目",
             categoryID: "main",
             status: .completed,
             startDate: day("2026-11-22"),
-            endDate: day("2026-11-30"),
             reminderTime: TaskReminderTime(hour: 9, minute: 0),
             completedAt: day("2026-11-22"),
             recurrence: .daily
@@ -279,7 +278,37 @@ struct TaskReminderSchedulePolicyTests {
             now: now
         )
 
-        #expect(candidates.isEmpty)
+        #expect(candidates.first?.task.startDate == day("2026-11-23"))
+        #expect(candidates.allSatisfy { $0.task.startDate != day("2026-11-22") })
+    }
+
+    @Test func weeklyProjectionUsesSamePeriodAndFixedDeadline() throws {
+        let now = at("2026-11-20", hour: 8)
+        let task = try TodoTask(
+            title: "每周复盘",
+            categoryID: "main",
+            startDate: day("2026-11-06"),
+            endDate: day("2026-12-04"),
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            recurrence: .weekly,
+            repeatEveryDays: 7,
+            scheduleVersion: 2
+        )
+
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [task],
+            now: now,
+            windowDays: 14
+        )
+
+        #expect(candidates.map(\.task.startDate) == [
+            day("2026-11-20"),
+            day("2026-11-27"),
+            day("2026-12-04"),
+        ])
+        #expect(candidates.allSatisfy { $0.task.endDate == day("2026-12-04") })
+        #expect(candidates.allSatisfy { $0.task.repeatEveryDays == 7 })
+        #expect(candidates.allSatisfy { $0.task.scheduleVersion == 2 })
     }
 
     @Test func projectsOnlyLimitedFutureWindow() throws {
@@ -303,6 +332,116 @@ struct TaskReminderSchedulePolicyTests {
             day("2026-11-23"),
             day("2026-11-24"),
         ])
+    }
+
+    @Test func completedLongSeriesDoesNotProjectOnCompletionDay() throws {
+        let now = at("2026-08-26", hour: 8)
+        let task = try TodoTask(
+            title: "旧长期项目",
+            categoryID: "main",
+            status: .completed,
+            startDate: day("2026-07-01"),
+            updatedAt: at("2026-08-26", hour: 7),
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            completedAt: at("2026-08-26", hour: 7),
+            recurrence: .daily
+        )
+
+        let sameDay = TaskReminderSchedulePolicy.candidates(
+            tasks: [task],
+            now: now,
+            windowDays: 2
+        )
+        #expect(sameDay.allSatisfy { $0.task.startDate != day("2026-08-26") })
+        #expect(sameDay.first?.task.startDate == day("2026-08-27"))
+
+        let nextDay = TaskReminderSchedulePolicy.candidates(
+            tasks: [task],
+            now: at("2026-08-27", hour: 8),
+            windowDays: 1
+        )
+        #expect(nextDay.first?.task.startDate == day("2026-08-27"))
+    }
+
+    @Test func onceMemberDisablesOlderRepeatingSeries() throws {
+        let seriesID = UUID()
+        let oldDaily = try TodoTask(
+            seriesID: seriesID,
+            title: "旧每日",
+            categoryID: "main",
+            startDate: day("2026-08-01"),
+            updatedAt: day("2026-08-02"),
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            recurrence: .daily
+        )
+        let closed = try TodoTask(
+            seriesID: seriesID,
+            title: "改成一次性",
+            categoryID: "main",
+            startDate: day("2026-08-05"),
+            updatedAt: day("2026-08-26"),
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            recurrence: .once
+        )
+
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [oldDaily, closed],
+            now: at("2026-08-26", hour: 8),
+            windowDays: 7
+        )
+
+        #expect(candidates.isEmpty)
+    }
+
+    @Test func positiveWeeklyOffsetKeepsSelectedFirstReminderDay() throws {
+        let now = at("2026-07-15", hour: 8)
+        let task = try TodoTask(
+            title: "每周当天提醒",
+            categoryID: "main",
+            startDate: day("2026-07-08"),
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: day("2026-07-11"),
+            recurrence: .weekly,
+            repeatEveryDays: 7,
+            scheduleVersion: 2
+        )
+
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [task],
+            now: now,
+            windowDays: 10
+        )
+
+        let first = try #require(candidates.first)
+        #expect(first.task.startDate == day("2026-07-15"))
+        #expect(first.task.reminderDate == day("2026-07-18"))
+        #expect(first.fireDate == at("2026-07-18", hour: 9))
+        #expect(candidates.allSatisfy { $0.fireDate != at("2026-07-15", hour: 9) })
+    }
+
+    @Test func positiveDailyOffsetDoesNotDuplicateFirstReminderDay() throws {
+        let now = at("2026-07-22", hour: 8)
+        let task = try TodoTask(
+            title: "隔几天提醒",
+            categoryID: "main",
+            startDate: day("2026-07-20"),
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: day("2026-07-25"),
+            recurrence: .daily
+        )
+
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [task],
+            now: now,
+            windowDays: 5
+        )
+
+        #expect(candidates.count == 3)
+        #expect(candidates[0].task.id == task.id)
+        #expect(candidates[0].fireDate == at("2026-07-25", hour: 9))
+        #expect(candidates[1].task.startDate == day("2026-07-26"))
+        #expect(candidates[1].fireDate == at("2026-07-26", hour: 9))
+        #expect(candidates[2].task.startDate == day("2026-07-27"))
     }
 
     private func day(_ value: String) -> Date {

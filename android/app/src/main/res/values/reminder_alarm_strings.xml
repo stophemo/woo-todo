@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 闹钟提醒独立资源，避免与编辑页字符串文件冲突。 -->
+    <string name="task_alarm_channel_name">任务闹钟提醒</string>
+    <string name="task_alarm_channel_description">按设定时间响铃的任务提醒，使用系统默认闹钟铃声</string>
+</resources>

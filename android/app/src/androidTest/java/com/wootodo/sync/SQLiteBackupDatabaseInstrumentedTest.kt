@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.wootodo.data.SQLiteTaskStore
 import com.wootodo.data.TaskDatabase
 import com.wootodo.data.TaskEntity
+import com.wootodo.domain.TaskRecurrence
 import com.wootodo.domain.TaskStatus
 import java.time.LocalDate
 import java.time.LocalTime
@@ -88,6 +89,51 @@ class SQLiteBackupDatabaseInstrumentedTest {
         assertEquals(reminderDate, restored.reminderDate)
         assertEquals(LocalTime.of(9, 30), restored.reminderTime)
         assertEquals(null, restored.startDate)
+    }
+
+    @Test
+    fun `备份快照与恢复保留调度版本重复间隔和提醒开关`() = runBlocking {
+        val reminderDate = LocalDate.of(2026, 7, 22)
+        val task = taskEntity("task-backup-schedule-v2", TaskStatus.PENDING, null).copy(
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 2,
+            repeatEveryDays = 7,
+            alarmEnabled = true,
+            endDate = null,
+            reminderDate = reminderDate,
+            reminderTime = LocalTime.of(9, 30),
+        )
+        SQLiteTaskStore(database).insert(task)
+
+        val backupDatabase = SQLiteBackupDatabase(database)
+        val snapshot = backupDatabase.readTaskSnapshot()
+        val payload = snapshot.tasks.single() as TaskInstancePayload
+        assertEquals(2, payload.scheduleVersion)
+        assertEquals(7, payload.repeatEveryDays)
+        assertTrue(payload.alarmEnabled)
+        assertEquals(WireRecurrence.REPEAT, payload.recurrence)
+        assertEquals(null, payload.deadlineDate)
+        assertEquals("2026-07-22", payload.reminderDate)
+        assertEquals("09:30", payload.reminderTime)
+
+        database.writableDatabase.delete("tasks", null, null)
+        BackupRestoreCoordinator(backupDatabase, MemoryCredentialsStore())
+            .restore(
+                BackupSnapshot(
+                    exportedAt = 20_000,
+                    tasks = snapshot.tasks,
+                    syncCredentials = null,
+                ),
+            )
+
+        val restored = requireNotNull(SQLiteTaskStore(database).getById(task.id))
+        assertEquals(TaskRecurrence.DAILY, restored.recurrence)
+        assertEquals(2, restored.scheduleVersion)
+        assertEquals(7, restored.repeatEveryDays)
+        assertTrue(restored.alarmEnabled)
+        assertEquals(null, restored.endDate)
+        assertEquals(reminderDate, restored.reminderDate)
+        assertEquals(LocalTime.of(9, 30), restored.reminderTime)
     }
 
     @Test

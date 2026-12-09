@@ -419,7 +419,7 @@ struct MainWindowView: View {
                 .controlSize(.large)
             }
             Button {
-                store.reload()
+                store.settleRecurringTasks()
                 if navigation.selection == .trash {
                     store.reloadTrash()
                 }
@@ -523,7 +523,8 @@ struct MainWindowView: View {
                 endDate: input.endDate,
                 reminderTime: input.reminderTime,
                 reminderDate: input.reminderDate,
-                recurrence: input.recurrence
+                recurrence: input.recurrence,
+                alarmEnabled: input.alarmEnabled
             )
         case let .edit(task):
             store.edit(
@@ -534,7 +535,8 @@ struct MainWindowView: View {
                 endDate: input.endDate,
                 reminderTime: input.reminderTime,
                 reminderDate: input.reminderDate,
-                recurrence: input.recurrence
+                recurrence: input.recurrence,
+                alarmEnabled: input.alarmEnabled
             )
         }
     }

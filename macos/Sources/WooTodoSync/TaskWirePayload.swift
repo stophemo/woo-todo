@@ -102,6 +102,9 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         case reminderTime
         case reminderDate
         case settledAt
+        case scheduleVersion
+        case repeatEveryDays
+        case alarmEnabled
     }
 
     public let protocolVersion: Int
@@ -122,6 +125,9 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
     public let reminderTime: String?
     public let reminderDate: String?
     public let settledAt: Int64?
+    public let scheduleVersion: Int?
+    public let repeatEveryDays: Int?
+    public let alarmEnabled: Bool?
 
     public init(
         id: String,
@@ -139,7 +145,10 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         updatedAt: Int64,
         reminderTime: String? = nil,
         reminderDate: String? = nil,
-        settledAt: Int64?
+        settledAt: Int64?,
+        scheduleVersion: Int? = nil,
+        repeatEveryDays: Int? = nil,
+        alarmEnabled: Bool? = nil
     ) throws {
         self.protocolVersion = 1
         self.entityType = "task"
@@ -159,6 +168,9 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         self.reminderTime = reminderTime
         self.reminderDate = reminderDate
         self.settledAt = settledAt
+        self.scheduleVersion = scheduleVersion
+        self.repeatEveryDays = repeatEveryDays
+        self.alarmEnabled = alarmEnabled
         try validate()
     }
 
@@ -170,7 +182,10 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
                 "timeType", "periodStart", "timezone", "questLine", "state",
                 "recurrence", "sortOrder", "createdAt", "updatedAt", "settledAt",
             ],
-            optional: ["reminderTime", "reminderDate", "deadlineDate"]
+            optional: [
+                "reminderTime", "reminderDate", "deadlineDate",
+                "scheduleVersion", "repeatEveryDays", "alarmEnabled",
+            ]
         )
         let container = try decoder.container(keyedBy: CodingKeys.self)
         guard container.contains(.periodStart), container.contains(.settledAt) else {
@@ -201,6 +216,9 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         self.reminderTime = try container.decodeIfPresent(String.self, forKey: .reminderTime)
         self.reminderDate = try container.decodeIfPresent(String.self, forKey: .reminderDate)
         self.settledAt = try container.decodeIfPresent(Int64.self, forKey: .settledAt)
+        self.scheduleVersion = try container.decodeIfPresent(Int.self, forKey: .scheduleVersion)
+        self.repeatEveryDays = try container.decodeIfPresent(Int.self, forKey: .repeatEveryDays)
+        self.alarmEnabled = try container.decodeIfPresent(Bool.self, forKey: .alarmEnabled)
         try validate()
     }
 
@@ -238,6 +256,15 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         } else {
             try container.encodeNil(forKey: .settledAt)
         }
+        if let scheduleVersion {
+            try container.encode(scheduleVersion, forKey: .scheduleVersion)
+        }
+        if let repeatEveryDays {
+            try container.encode(repeatEveryDays, forKey: .repeatEveryDays)
+        }
+        if let alarmEnabled {
+            try container.encode(alarmEnabled, forKey: .alarmEnabled)
+        }
     }
 
     public func validate() throws {
@@ -264,9 +291,16 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
               (0...Self.maximumSafeInteger).contains(createdAt),
               (0...Self.maximumSafeInteger).contains(updatedAt),
               deadlineDate.map({ Self.isValidPeriodStart($0, for: .day) }) ?? true,
+              deadlineDate == nil || periodStart == nil || deadlineDate! >= periodStart!,
               reminderTime.map(Self.isValidReminderTime) ?? true,
               reminderDate.map({ Self.isValidPeriodStart($0, for: .day) }) ?? true,
               reminderDate == nil || reminderTime != nil,
+              scheduleVersion.map({ $0 == 2 }) ?? true,
+              repeatEveryDays.map({ $0 == 1 || $0 == 7 }) ?? true,
+              repeatEveryDays == nil || recurrence == .repeatRule || repeatEveryDays == 1,
+              scheduleVersion != 2 || periodStart != nil,
+              scheduleVersion != 2 || timeType == .day,
+              alarmEnabled != true || reminderTime != nil,
               settledAt.map({ (0...Self.maximumSafeInteger).contains($0) }) ?? true else {
             throw TaskPayloadValidationError.invalidField("range")
         }

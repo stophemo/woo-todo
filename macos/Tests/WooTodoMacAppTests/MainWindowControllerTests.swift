@@ -32,19 +32,20 @@ struct MainWindowControllerTests {
 
         controller.show(section: .statistics)
         #expect(controller.currentSection == .statistics)
-        #expect(repository.fetchCount == 1)
+        // settle 会读取一次，reload 再读取一次。
+        #expect(repository.fetchCount == 2)
         // show 已经刷新过，紧接着的 becomeKey 不应重复 fetch。
         controller.windowDidBecomeKey(Notification(
             name: NSWindow.didBecomeKeyNotification,
             object: controller.window
         ))
-        #expect(repository.fetchCount == 1)
+        #expect(repository.fetchCount == 2)
 
         controller.hide()
         controller.reloadIfVisible()
-        #expect(repository.fetchCount == 1)
-        controller.show(section: controller.currentSection)
         #expect(repository.fetchCount == 2)
+        controller.show(section: controller.currentSection)
+        #expect(repository.fetchCount == 4)
         #expect(controller.currentSection == .statistics)
 
         let window = try #require(controller.window)

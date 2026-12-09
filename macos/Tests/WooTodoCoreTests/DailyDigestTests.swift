@@ -53,8 +53,8 @@ struct DailyDigestTests {
         #expect(message.body == "明天有 1 项：检查库存")
     }
 
-    @Test("长日期每日任务已完成时不会进入晚间汇总")
-    func excludesCompletedLongRunningDailyTask() throws {
+    @Test("已完成的长日期每日任务会生成今天这一期并进入明日汇总")
+    func includesGeneratedOccurrenceAfterCompletedLongRunningDailyTask() throws {
         let today = date("2026-11-22")
         let task = try TodoTask(
             title: "旧项目",
@@ -63,12 +63,13 @@ struct DailyDigestTests {
             startDate: date("2026-11-01"),
             endDate: date("2026-11-30"),
             completedAt: date("2026-11-01"),
-            recurrence: .daily
+            recurrence: .daily,
+            scheduleVersion: 2
         )
 
         let message = DailyDigestBuilder.message(tasks: [task], on: today)
 
-        #expect(message.body == "明天暂时没有安排任务。")
+        #expect(message.body == "明天有 1 项：旧项目")
     }
 
     @Test("已删除的每日序列不会在晚间汇总中复活")
@@ -77,7 +78,9 @@ struct DailyDigestTests {
         let task = try TodoTask(
             title: "检查库存",
             categoryID: "main",
+            status: .completed,
             startDate: today,
+            completedAt: today,
             recurrence: .daily
         )
         let deletedID = RecurringTaskSettler.occurrenceID(

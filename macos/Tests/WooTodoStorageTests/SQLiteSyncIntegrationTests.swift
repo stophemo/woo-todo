@@ -101,6 +101,59 @@ struct SQLiteSyncIntegrationTests {
         #expect(payload.timeType == .day)
     }
 
+    @Test("每周排期、固定截止和系统闹钟会同步并原样落地")
+    func scheduleFieldsEnterWirePayloadAndApply() async throws {
+        let configuration = syncConfiguration()
+        let source = try SQLiteTaskRepository(
+            path: ":memory:",
+            syncConfiguration: configuration
+        )
+        let task = try TodoTask(
+            title: "每周复盘",
+            categoryID: "main",
+            startDate: date("2026-11-20T00:00:00+08:00"),
+            endDate: date("2026-12-31T00:00:00+08:00"),
+            reminderTime: try TaskReminderTime(hour: 9, minute: 30),
+            recurrence: .weekly,
+            repeatEveryDays: 7,
+            alarmEnabled: true,
+            scheduleVersion: 2
+        )
+        try source.save(task)
+
+        let operation = try #require(try await source.pendingOperations(limit: 10).first)
+        guard case .task(let payload) = try open(operation, configuration: configuration) else {
+            Issue.record("outbox 应为任务正文")
+            return
+        }
+        #expect(payload.scheduleVersion == 2)
+        #expect(payload.repeatEveryDays == 7)
+        #expect(payload.alarmEnabled == true)
+        #expect(payload.recurrence == .repeatRule)
+        #expect(payload.deadlineDate == "2026-12-31")
+
+        let destination = try SQLiteTaskRepository(
+            path: ":memory:",
+            syncConfiguration: configuration
+        )
+        try await destination.applyRemoteOperations([
+            try remoteTaskOperation(
+                task,
+                kind: .upsert,
+                lamport: 1,
+                serverSequence: 1,
+                deviceID: "device-z",
+                configuration: configuration
+            ),
+        ], advancingCursorTo: 1)
+        let applied = try #require(try destination.fetchAll().first)
+        #expect(applied.scheduleVersion == 2)
+        #expect(applied.repeatEveryDays == 7)
+        #expect(applied.alarmEnabled)
+        #expect(applied.recurrence == .weekly)
+        #expect(applied.endDate == date("2026-12-31T00:00:00+08:00"))
+    }
+
     @Test("无日期提醒任务的提醒日期会进入 outbox 并在编辑后保留")
     func reminderDateEntersWirePayload() async throws {
         let configuration = syncConfiguration()
@@ -2030,7 +2083,7 @@ private func remoteTaskOperation(
     case .completed: state = .completed
     case .pass: state = .pass
     }
-    let recurrence = WireRecurrence.once
+    let recurrence: WireRecurrence = task.recurrence == .once ? .once : .repeatRule
     let ranged = task.startDate != nil && task.endDate != nil
     let formatter = DateFormatter()
     formatter.calendar = Calendar(identifier: .gregorian)
@@ -2055,7 +2108,12 @@ private func remoteTaskOperation(
         reminderDate: task.reminderDate.map { formatter.string(from: $0) },
         settledAt: task.status == .pending
             ? nil
-            : milliseconds(task.completedAt ?? task.updatedAt)
+            : milliseconds(task.completedAt ?? task.updatedAt),
+        scheduleVersion: task.scheduleVersion >= 2 ? 2 : nil,
+        repeatEveryDays: task.scheduleVersion >= 2 && task.recurrence != .once
+            ? task.repeatEveryDays
+            : nil,
+        alarmEnabled: task.scheduleVersion >= 2 && task.alarmEnabled ? true : nil
     )
     let metadata = SyncAADMetadata(
         vaultId: configuration.vaultId,

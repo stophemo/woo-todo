@@ -32,6 +32,8 @@ internal object ReminderDateRules {
     private val yearMonthDayFormatter =
         DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.SIMPLIFIED_CHINESE)
 
+    private const val MAX_REPEAT_DAYS_BEFORE = 30
+
     fun effectiveDate(
         reminderDate: LocalDate?,
         taskDate: LocalDate?,
@@ -136,8 +138,37 @@ internal object ReminderDateRules {
         taskDate?.takeIf { it.isAfter(today) }?.minusDays(1)
 
     /** “提前几天”允许的最大天数，保证提醒日期不早于今天。 */
-    fun maximumDaysBefore(taskDate: LocalDate, today: LocalDate): Int =
-        ChronoUnit.DAYS.between(today, taskDate).toInt().coerceAtLeast(0)
+    fun maximumDaysBefore(
+        taskDate: LocalDate,
+        today: LocalDate,
+        repeats: Boolean = false,
+    ): Int {
+        val untilTask = ChronoUnit.DAYS.between(today, taskDate).toInt().coerceAtLeast(0)
+        // 今天或更早开始的重复任务，首期即使已过，未来各期仍可使用提前量；
+        // 未来开始的重复任务仍保持“提醒日期不早于今天”。
+        return if (repeats && !taskDate.isAfter(today)) {
+            maxOf(untilTask, MAX_REPEAT_DAYS_BEFORE)
+        } else {
+            untilTask
+        }
+    }
+
+    /**
+     * 重复任务的快捷提前量是否指向已经过去的首期。
+     * 这种日期只作为未来各期的相位，保存时不能被“过去提醒”校验拦截；
+     * 用户从日历手选的过去日期仍应被拒绝。
+     */
+    fun isRepeatShortcutInPast(
+        repeatEnabled: Boolean,
+        shortcutDays: Int?,
+        reminderDate: LocalDate?,
+        taskDate: LocalDate?,
+    ): Boolean = repeatEnabled &&
+        shortcutDays != null &&
+        shortcutDays > 0 &&
+        reminderDate != null &&
+        taskDate != null &&
+        reminderDate == taskDate.minusDays(shortcutDays.toLong())
 
     fun formatDate(date: LocalDate, today: LocalDate): String =
         if (date.year == today.year) {

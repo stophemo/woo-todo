@@ -6,24 +6,31 @@ use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::DateTime;
 use windows::UI::Notifications::{ScheduledToastNotification, ToastNotificationManager};
 use windows::core::{HSTRING, Result};
-use woo_todo_core::{NotificationPlan, TodoTask, notification_plans};
+use woo_todo_core::{NotificationPlan, TodoTask, notification_plans_for_window, today_shanghai};
 
 const APP_ID: &str = "stophemo.WooTodo";
 const WINDOWS_EPOCH_OFFSET_SECONDS: i64 = 11_644_473_600;
 const MAXIMUM_SCHEDULED_NOTIFICATIONS: usize = 4_096;
+/// 一次预排一个月的一次性通知；应用持续运行或下次启动时会重新对齐。
+const NOTIFICATION_WINDOW_DAYS: i64 = 30;
 
-pub fn reconcile(tasks: &[TodoTask]) -> Result<()> {
+pub fn reconcile(tasks: &[TodoTask], deleted_task_ids: &HashSet<String>) -> Result<()> {
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?;
     let now = Utc::now().timestamp();
-    let desired = notification_plans(tasks)
-        .into_iter()
-        .filter_map(|plan| {
-            let unix_seconds = delivery_timestamp(&plan.fire_date, &plan.fire_time)?;
-            let ticks = windows_ticks(unix_seconds)?;
-            (unix_seconds > now + 2).then_some((schedule_id(&plan), plan, ticks))
-        })
-        .take(MAXIMUM_SCHEDULED_NOTIFICATIONS)
-        .collect::<Vec<_>>();
+    let desired = notification_plans_for_window(
+        tasks,
+        today_shanghai(),
+        NOTIFICATION_WINDOW_DAYS,
+        deleted_task_ids,
+    )
+    .into_iter()
+    .filter_map(|plan| {
+        let unix_seconds = delivery_timestamp(&plan.fire_date, &plan.fire_time)?;
+        let ticks = windows_ticks(unix_seconds)?;
+        (unix_seconds > now + 2).then_some((schedule_id(&plan), plan, ticks))
+    })
+    .take(MAXIMUM_SCHEDULED_NOTIFICATIONS)
+    .collect::<Vec<_>>();
     let desired_ids = desired
         .iter()
         .map(|(id, _, _)| id.clone())

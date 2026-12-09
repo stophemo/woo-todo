@@ -6,14 +6,43 @@ import java.time.ZoneId
 
 /** 任务与日期的关系判断，列表、Widget、提醒和统计共用。 */
 object TaskDateState {
-    fun isOverdue(task: Task, today: LocalDate): Boolean =
-        task.status == TaskStatus.PENDING &&
-            task.endDate?.isBefore(today) == true
+    /**
+     * 当前实例的结束日。
+     *
+     * 重复任务每天/每 7 天推进一次，endDate 只是系列截止日，
+     * 因此单个实例的有效期是 [startDate, startDate + repeatEveryDays - 1]，
+     * 再受系列截止日约束。一次性任务仍使用 endDate，null 表示无限持续。
+     */
+    fun occurrenceEndDate(task: Task): LocalDate? {
+        if (task.recurrence != TaskRecurrence.DAILY) return task.endDate
+        val start = task.startDate ?: return null
+        val span = if (task.scheduleVersion == TaskScheduleRules.VERSION) {
+            task.repeatEveryDays.coerceAtLeast(1)
+        } else {
+            TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS
+        }
+        val naturalEnd = start.plusDays((span - 1).toLong())
+        val cutoff = task.endDate ?: return naturalEnd
+        return if (cutoff.isBefore(naturalEnd)) cutoff else naturalEnd
+    }
+
+    fun isOverdue(task: Task, today: LocalDate): Boolean {
+        if (task.status != TaskStatus.PENDING) return false
+        if (task.recurrence != TaskRecurrence.DAILY) {
+            // 一次性任务 endDate=null 表示从开始日起无限持续，永远不会过期。
+            if (task.endDate == null) return false
+        } else if (task.startDate == null) {
+            return false
+        }
+        return occurrenceEndDate(task)?.isBefore(today) == true
+    }
 
     fun isActiveOn(task: Task, date: LocalDate): Boolean {
         val start = task.startDate ?: return false
-        val end = task.endDate ?: return false
-        return !date.isBefore(start) && !date.isAfter(end)
+        if (date.isBefore(start)) return false
+        // 一次性任务没有结束日时从开始日持续有效；重复任务始终有当前 occurrence 窗口。
+        val end = occurrenceEndDate(task) ?: return task.recurrence != TaskRecurrence.DAILY
+        return !date.isAfter(end)
     }
 
     fun isRelevantOn(task: Task, date: LocalDate): Boolean {

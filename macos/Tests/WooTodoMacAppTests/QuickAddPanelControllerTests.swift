@@ -23,8 +23,8 @@ struct QuickAddPanelControllerTests {
         #expect(!panel.isVisible)
     }
 
-    @Test("快速新增默认不设置时间")
-    func defaultsToNoSchedule() throws {
+    @Test("快速新增默认使用今天且没有截止")
+    func defaultsToTodayWithoutDeadline() throws {
         let repository = QuickAddTestRepository()
         let model = QuickAddModel(store: TodayStore(repository: repository))
         model.prepareForPresentation()
@@ -34,9 +34,10 @@ struct QuickAddPanelControllerTests {
 
         let task = try #require(repository.saved.first)
         #expect(task.categoryID == TaskCategory.inboxID)
-        #expect(task.startDate == nil)
+        #expect(task.startDate == TodoTask.protocolCalendar.startOfDay(for: Date()))
         #expect(task.endDate == nil)
         #expect(task.reminderTime == nil)
+        #expect(task.scheduleVersion == 2)
     }
 
     @Test("快速新增可设置任务日期和提醒")
@@ -48,12 +49,12 @@ struct QuickAddPanelControllerTests {
         let end = date(2026, 11, 18)
 
         model.title = "准备发布"
-        model.dateRangeEnabled = true
         model.startDate = start
         model.endDateEnabled = true
         model.endDate = end
         model.reminderEnabled = true
-        model.reminderDate = Calendar.current.date(
+        model.reminderDate = start
+        model.reminderClock = Calendar.current.date(
             bySettingHour: 9,
             minute: 30,
             second: 0,
@@ -68,22 +69,21 @@ struct QuickAddPanelControllerTests {
         #expect(task.reminderTime == expectedReminder)
     }
 
-    @Test("不设置结束日期时按单日任务保存")
-    func savesSingleDayTask() throws {
+    @Test("关闭截止开关时保存为无限期")
+    func savesUnboundedTask() throws {
         let repository = QuickAddTestRepository()
         let model = QuickAddModel(store: TodayStore(repository: repository))
         model.prepareForPresentation()
         let start = date(2026, 11, 16)
 
-        model.title = "单日任务"
-        model.dateRangeEnabled = true
+        model.title = "长期任务"
         model.startDate = start
         model.submit()
 
         let task = try #require(repository.saved.first)
         let day = TodoTask.protocolCalendar.startOfDay(for: start)
         #expect(task.startDate == day)
-        #expect(task.endDate == day)
+        #expect(task.endDate == nil)
     }
 
     @Test("展开日期与提醒会调整面板高度")
@@ -99,7 +99,6 @@ struct QuickAddPanelControllerTests {
         let collapsedHeight = panel.frame.height
 
         controller.model.isSchedulingExpanded = true
-        controller.model.dateRangeEnabled = true
         try await Task.sleep(for: .milliseconds(200))
         panel.contentView?.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(100))
@@ -120,7 +119,6 @@ struct QuickAddPanelControllerTests {
         let collapsedHeight = view.fittingSize.height
 
         model.isSchedulingExpanded = true
-        model.dateRangeEnabled = true
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         view.layoutSubtreeIfNeeded()
         let expandedHeight = view.fittingSize.height
@@ -136,14 +134,41 @@ struct QuickAddPanelControllerTests {
         let start = date(2026, 11, 18)
 
         model.title = "准备发布"
-        model.dateRangeEnabled = true
         model.startDate = start
         model.endDateEnabled = true
         model.endDate = start.addingTimeInterval(-86_400)
         model.submit()
 
         #expect(repository.saved.isEmpty)
-        #expect(model.errorMessage == "任务日期不能晚于结束日期")
+        #expect(model.errorMessage == "任务日期不能晚于截止日期")
+    }
+
+    @Test("快速新增保留每周重复和系统闹钟")
+    func savesWeeklyRepeatAndAlarm() throws {
+        let repository = QuickAddTestRepository()
+        let model = QuickAddModel(store: TodayStore(repository: repository))
+        model.prepareForPresentation()
+        let start = date(2026, 11, 16)
+
+        model.title = "每周复盘"
+        model.startDate = start
+        model.repeatEnabled = true
+        model.repeatWeekly = true
+        model.reminderEnabled = true
+        model.reminderDate = start
+        model.reminderClock = Calendar.current.date(
+            bySettingHour: 8,
+            minute: 15,
+            second: 0,
+            of: start
+        ) ?? start
+        model.alarmEnabled = true
+        model.submit()
+
+        let task = try #require(repository.saved.first)
+        #expect(task.recurrence == .weekly)
+        #expect(task.repeatEveryDays == 7)
+        #expect(task.alarmEnabled)
     }
 
     private func date(_ year: Int, _ month: Int, _ day: Int) -> Date {

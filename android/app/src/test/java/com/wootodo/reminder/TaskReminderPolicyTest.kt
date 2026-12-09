@@ -60,6 +60,52 @@ class TaskReminderPolicyTest {
     }
 
     @Test
+    fun `显式提醒晚于单日任务日期仍排程`() {
+        val task = task(reminderTime = LocalTime.of(19, 0)).copy(
+            startDate = LocalDate.of(2026, 7, 21),
+            endDate = LocalDate.of(2026, 7, 21),
+            reminderDate = LocalDate.of(2026, 7, 25),
+        )
+
+        assertEquals(
+            Instant.parse("2026-07-25T11:00:00Z"),
+            TaskReminderPolicy.triggerAt(task, zone),
+        )
+    }
+
+    @Test
+    fun `每天重复的长区间显式提醒晚于结束日仍排程`() {
+        val task = task(reminderTime = LocalTime.of(19, 0)).copy(
+            startDate = LocalDate.of(2026, 7, 21),
+            endDate = LocalDate.of(2026, 7, 22),
+            reminderDate = LocalDate.of(2026, 7, 23),
+            recurrence = TaskRecurrence.DAILY,
+        )
+
+        assertEquals(
+            Instant.parse("2026-07-23T11:00:00Z"),
+            TaskReminderPolicy.triggerAt(task, zone),
+        )
+    }
+
+    @Test
+    fun `重复周期显式提醒可以提前于 occurrence 起点`() {
+        val task = task(reminderTime = LocalTime.of(19, 0)).copy(
+            startDate = LocalDate.of(2026, 7, 21),
+            endDate = null,
+            reminderDate = LocalDate.of(2026, 7, 18),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 2,
+            repeatEveryDays = 7,
+        )
+
+        assertEquals(
+            Instant.parse("2026-07-18T11:00:00Z"),
+            TaskReminderPolicy.triggerAt(task, zone),
+        )
+    }
+
+    @Test
     fun `无日期一次性任务使用显式提醒日期`() {
         val task = task(reminderTime = LocalTime.of(19, 0)).copy(
             startDate = null,
@@ -94,56 +140,13 @@ class TaskReminderPolicyTest {
     }
 
     @Test
-    fun `每天重复任务显式提醒晚于实例结束日不排程`() {
-        val task = task(reminderTime = LocalTime.of(19, 0)).copy(
-            startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 22),
-            reminderDate = LocalDate.of(2026, 7, 23),
-            recurrence = TaskRecurrence.DAILY,
-        )
-
-        assertNull(TaskReminderPolicy.triggerAt(task, zone))
-    }
-
-    @Test
-    fun `每天重复任务显式提醒在结束日当天仍排程`() {
-        val task = task(reminderTime = LocalTime.of(19, 0)).copy(
-            startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 22),
-            reminderDate = LocalDate.of(2026, 7, 22),
-            recurrence = TaskRecurrence.DAILY,
-        )
+    fun `闹钟开关不改变触发时刻`() {
+        val normal = task(reminderTime = LocalTime.of(19, 0))
+        val alarm = normal.copy(alarmEnabled = true)
 
         assertEquals(
-            Instant.parse("2026-07-22T11:00:00Z"),
-            TaskReminderPolicy.triggerAt(task, zone),
-        )
-    }
-
-    @Test
-    fun `每天重复单日实例显式提醒晚于任务当天不排程`() {
-        val task = task(reminderTime = LocalTime.of(19, 0)).copy(
-            startDate = LocalDate.of(2026, 7, 21),
-            endDate = null,
-            reminderDate = LocalDate.of(2026, 7, 22),
-            recurrence = TaskRecurrence.DAILY,
-        )
-
-        assertNull(TaskReminderPolicy.triggerAt(task, zone))
-    }
-
-    @Test
-    fun `一次性任务显式提醒晚于任务日期仍排程`() {
-        val task = task(reminderTime = LocalTime.of(19, 0)).copy(
-            startDate = LocalDate.of(2026, 7, 21),
-            endDate = LocalDate.of(2026, 7, 21),
-            reminderDate = LocalDate.of(2026, 7, 23),
-            recurrence = TaskRecurrence.ONCE,
-        )
-
-        assertEquals(
-            Instant.parse("2026-07-23T11:00:00Z"),
-            TaskReminderPolicy.triggerAt(task, zone),
+            TaskReminderPolicy.triggerAt(normal, zone),
+            TaskReminderPolicy.triggerAt(alarm, zone),
         )
     }
 

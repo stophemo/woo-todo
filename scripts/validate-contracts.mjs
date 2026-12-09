@@ -511,6 +511,16 @@ function validateTaskPayload(payload) {
   if (payload.entityType !== "task") {
     throw new Error("任务 payload 实体类型无效");
   }
+  const allowedKeys = new Set([
+    "protocolVersion", "entityType", "id", "seriesId", "title", "timeType",
+    "periodStart", "deadlineDate", "scheduleVersion", "repeatEveryDays",
+    "alarmEnabled", "timezone", "questLine", "state", "recurrence",
+    "sortOrder", "createdAt", "updatedAt", "reminderTime", "reminderDate",
+    "settledAt",
+  ]);
+  if (Object.keys(payload).some((key) => !allowedKeys.has(key))) {
+    throw new Error("任务 payload 包含未知字段");
+  }
   if (payload.timezone !== "Asia/Shanghai") {
     throw new Error("任务 payload 必须使用固定时区");
   }
@@ -553,8 +563,30 @@ function validateTaskPayload(payload) {
   ) {
     throw new Error("任务 reminderTime 格式无效");
   }
-  if (payload.deadlineDate !== undefined && payload.deadlineDate !== null) {
-    parseDateKey(payload.deadlineDate);
+  const deadlineDate = payload.deadlineDate ?? null;
+  if (deadlineDate !== null) {
+    parseDateKey(deadlineDate);
+  }
+  const scheduleVersion = payload.scheduleVersion ?? null;
+  if (scheduleVersion !== null && scheduleVersion !== 2) {
+    throw new Error("任务 scheduleVersion 只支持 2，缺失表示旧排期");
+  }
+  const repeatEveryDays = payload.repeatEveryDays ?? 1;
+  if (repeatEveryDays !== 1 && repeatEveryDays !== 7) {
+    throw new Error("任务 repeatEveryDays 只能是 1 或 7");
+  }
+  if (payload.recurrence === "once" && repeatEveryDays !== 1) {
+    throw new Error("不重复任务的 repeatEveryDays 必须为 1");
+  }
+  const alarmEnabled = payload.alarmEnabled ?? false;
+  if (typeof alarmEnabled !== "boolean") {
+    throw new Error("任务 alarmEnabled 必须是布尔值");
+  }
+  if (scheduleVersion === 2 && (typeof payload.periodStart !== "string" || payload.periodStart === null)) {
+    throw new Error("scheduleVersion 2 任务必须指定开始日期");
+  }
+  if (scheduleVersion === 2 && payload.timeType !== "day") {
+    throw new Error("scheduleVersion 2 仅支持 timeType 为 day 的任务");
   }
   const reminderTime = payload.reminderTime ?? null;
   const reminderDate = payload.reminderDate ?? null;
@@ -563,6 +595,9 @@ function validateTaskPayload(payload) {
     if (reminderTime === null) {
       throw new Error("任务 reminderDate 必须与非空 reminderTime 配对");
     }
+  }
+  if (alarmEnabled && reminderTime === null) {
+    throw new Error("alarmEnabled 必须与 reminderTime 同时设置");
   }
   if (payload.timeType === "someday") {
     if (
@@ -581,6 +616,9 @@ function validateTaskPayload(payload) {
     }
     if (payload.timeType === "month" && date.getUTCDate() !== 1) {
       throw new Error("月任务必须从一日开始");
+    }
+    if (deadlineDate !== null && parseDateKey(deadlineDate) < date) {
+      throw new Error("任务 deadlineDate 不能早于 periodStart");
     }
   }
   if ((payload.state === "pending") !== (payload.settledAt === null)) {

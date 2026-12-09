@@ -10,7 +10,7 @@ use crate::model::{
     QuestLine, Recurrence, ReminderTime, TIMEZONE, TaskState, TimeType, TodoTask, sort_tasks,
     validate_title,
 };
-use crate::period::{is_expired, normalize_start, today_shanghai};
+use crate::period::{is_active_on, is_expired, normalize_start, today_shanghai};
 use crate::settlement::{SettlementResult, settle};
 use crate::sync::{OperationCodec, SyncConfiguration, SyncState, WebDavOperation};
 use crate::wire::{
@@ -90,14 +90,16 @@ impl TaskRepository {
                     return true;
                 }
                 let current = normalize_start(time_type, reference_date);
+                let active = is_active_on(task, reference_date);
                 let overdue_once = normalize_start(time_type, today_shanghai()) == current
                     && task.state == TaskState::Pending
                     && task.recurrence == Recurrence::Once
-                    && task.period_start < current;
+                    && task.period_start < current
+                    && is_expired(task, reference_date);
                 if include_planned {
-                    task.period_start >= current || overdue_once
+                    active || task.period_start >= current || overdue_once
                 } else {
-                    task.period_start == current || overdue_once
+                    active || overdue_once
                 }
             })
             .collect();
@@ -122,9 +124,41 @@ impl TaskRepository {
         deadline_date: Option<NaiveDate>,
         now: i64,
     ) -> CoreResult<String> {
+        self.create_with_schedule(
+            title,
+            time_type,
+            target_date,
+            quest_line,
+            repeats,
+            reminder_time,
+            reminder_date,
+            deadline_date,
+            now,
+            None,
+            1,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with_schedule(
+        &mut self,
+        title: &str,
+        time_type: TimeType,
+        target_date: NaiveDate,
+        quest_line: QuestLine,
+        repeats: bool,
+        reminder_time: Option<ReminderTime>,
+        reminder_date: Option<NaiveDate>,
+        deadline_date: Option<NaiveDate>,
+        now: i64,
+        schedule_version: Option<u8>,
+        repeat_every_days: u8,
+        alarm_enabled: bool,
+    ) -> CoreResult<String> {
         let period_start = normalize_start(time_type, target_date);
         let sort_order = self.next_sort_order(time_type, period_start, &quest_line)?;
-        let task = TodoTask::create(
+        let task = TodoTask::create_with_schedule(
             title,
             time_type,
             target_date,
@@ -136,6 +170,9 @@ impl TaskRepository {
             reminder_date,
             deadline_date,
             None,
+            schedule_version,
+            repeat_every_days,
+            alarm_enabled,
         )?;
         let id = task.id.clone();
         self.save(&task)?;
@@ -155,6 +192,43 @@ impl TaskRepository {
         reminder_date: Option<NaiveDate>,
         deadline_date: Option<NaiveDate>,
         now: i64,
+    ) -> CoreResult<bool> {
+        let Some(existing) = self.find(id)? else {
+            return Ok(false);
+        };
+        self.update_with_schedule(
+            id,
+            title,
+            time_type,
+            target_date,
+            quest_line,
+            repeats,
+            reminder_time,
+            reminder_date,
+            deadline_date,
+            now,
+            existing.schedule_version,
+            existing.repeat_every_days,
+            existing.alarm_enabled,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_schedule(
+        &mut self,
+        id: &str,
+        title: &str,
+        time_type: TimeType,
+        target_date: NaiveDate,
+        quest_line: QuestLine,
+        repeats: bool,
+        reminder_time: Option<ReminderTime>,
+        reminder_date: Option<NaiveDate>,
+        deadline_date: Option<NaiveDate>,
+        now: i64,
+        schedule_version: Option<u8>,
+        repeat_every_days: u8,
+        alarm_enabled: bool,
     ) -> CoreResult<bool> {
         let Some(mut current) = self.find(id)? else {
             return Ok(false);
@@ -182,6 +256,19 @@ impl TaskRepository {
         current.reminder_time = reminder_time;
         current.reminder_date = reminder_date;
         current.deadline_date = deadline_date;
+        if time_type == TimeType::Someday {
+            // v2 必须有开始日期；闲时任务没有排期，不保留旧客户端的 v2 标记。
+            current.schedule_version = None;
+            current.repeat_every_days = 1;
+        } else {
+            current.schedule_version = schedule_version;
+            current.repeat_every_days = if current.recurrence == Recurrence::Repeat {
+                repeat_every_days
+            } else {
+                1
+            };
+        }
+        current.alarm_enabled = alarm_enabled;
         self.save(&current)?;
         Ok(true)
     }
@@ -951,6 +1038,9 @@ impl TaskRepository {
               quest_line TEXT NOT NULL CHECK(quest_line IN ('main','side','extra')),
               status TEXT NOT NULL CHECK(status IN ('pending','completed','pass')),
               recurrence TEXT NOT NULL CHECK(recurrence IN ('once','repeat')),
+              schedule_version INTEGER CHECK(schedule_version IS NULL OR schedule_version = 2),
+              repeat_every_days INTEGER NOT NULL DEFAULT 1 CHECK(repeat_every_days IN (1, 7)),
+              alarm_enabled INTEGER NOT NULL DEFAULT 0 CHECK(alarm_enabled IN (0, 1)),
               sort_order INTEGER NOT NULL CHECK(sort_order >= 0),
               created_at INTEGER NOT NULL CHECK(created_at >= 0),
               updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
@@ -963,6 +1053,8 @@ impl TaskRepository {
                             OR (reminder_time IS NOT NULL AND reminder_date IS NOT NULL)))
                  OR (time_type != 'someday' AND period_start IS NOT NULL)),
               CHECK(reminder_date IS NULL OR reminder_time IS NOT NULL),
+              CHECK(alarm_enabled = 0 OR reminder_time IS NOT NULL),
+              CHECK(deadline_date IS NULL OR period_start IS NULL OR deadline_date >= period_start),
               CHECK((status = 'pending' AND settled_at IS NULL) OR (status != 'pending' AND settled_at IS NOT NULL))
             );
             CREATE INDEX IF NOT EXISTS idx_tasks_scope ON tasks(time_type, period_start);
@@ -1037,20 +1129,39 @@ impl TaskRepository {
             self.connection
                 .execute("ALTER TABLE tasks ADD COLUMN reminder_date TEXT", [])?;
         }
+        let missing_schedule_columns = !self.has_tasks_column("schedule_version")?
+            || !self.has_tasks_column("repeat_every_days")?
+            || !self.has_tasks_column("alarm_enabled")?;
+        if !self.has_tasks_column("schedule_version")? {
+            self.connection
+                .execute("ALTER TABLE tasks ADD COLUMN schedule_version INTEGER", [])?;
+        }
+        if !self.has_tasks_column("repeat_every_days")? {
+            self.connection.execute(
+                "ALTER TABLE tasks ADD COLUMN repeat_every_days INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
+        if !self.has_tasks_column("alarm_enabled")? {
+            self.connection.execute(
+                "ALTER TABLE tasks ADD COLUMN alarm_enabled INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         let tasks_sql: String = self.connection.query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'",
             [],
             |row| row.get(0),
         )?;
         // 旧表的 CHECK 禁止闲时任务携带提醒，SQLite 无法直接修改约束，只能重建。
-        if !tasks_sql.contains("reminder_date IS NULL") {
+        if missing_schedule_columns || !tasks_sql.contains("reminder_date IS NULL") {
             self.rebuild_tasks_table()?;
         }
         let version: i64 = self
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version < 4 {
-            self.connection.pragma_update(None, "user_version", 4)?;
+        if version < 5 {
+            self.connection.pragma_update(None, "user_version", 5)?;
         }
         Ok(())
     }
@@ -1071,6 +1182,9 @@ impl TaskRepository {
               quest_line TEXT NOT NULL CHECK(quest_line IN ('main','side','extra')),
               status TEXT NOT NULL CHECK(status IN ('pending','completed','pass')),
               recurrence TEXT NOT NULL CHECK(recurrence IN ('once','repeat')),
+              schedule_version INTEGER CHECK(schedule_version IS NULL OR schedule_version = 2),
+              repeat_every_days INTEGER NOT NULL DEFAULT 1 CHECK(repeat_every_days IN (1, 7)),
+              alarm_enabled INTEGER NOT NULL DEFAULT 0 CHECK(alarm_enabled IN (0, 1)),
               sort_order INTEGER NOT NULL CHECK(sort_order >= 0),
               created_at INTEGER NOT NULL CHECK(created_at >= 0),
               updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
@@ -1083,16 +1197,20 @@ impl TaskRepository {
                             OR (reminder_time IS NOT NULL AND reminder_date IS NOT NULL)))
                  OR (time_type != 'someday' AND period_start IS NOT NULL)),
               CHECK(reminder_date IS NULL OR reminder_time IS NOT NULL),
+              CHECK(alarm_enabled = 0 OR reminder_time IS NOT NULL),
+              CHECK(deadline_date IS NULL OR period_start IS NULL OR deadline_date >= period_start),
               CHECK((status = 'pending' AND settled_at IS NULL) OR (status != 'pending' AND settled_at IS NOT NULL))
             );
             INSERT INTO tasks(
               id, series_id, title, time_type, period_start, quest_line, status,
-              recurrence, sort_order, created_at, updated_at, settled_at, reminder_time,
+              recurrence, schedule_version, repeat_every_days, alarm_enabled,
+              sort_order, created_at, updated_at, settled_at, reminder_time,
               reminder_date, deadline_date
             )
             SELECT
               id, series_id, title, time_type, period_start, quest_line, status,
-              recurrence, sort_order, created_at, updated_at, settled_at, reminder_time,
+              recurrence, schedule_version, repeat_every_days, alarm_enabled,
+              sort_order, created_at, updated_at, settled_at, reminder_time,
               reminder_date, deadline_date
             FROM tasks_legacy;
             DROP TABLE tasks_legacy;
@@ -2052,6 +2170,7 @@ fn read_task(row: &Row<'_>) -> rusqlite::Result<TodoTask> {
     let reminder_time: Option<String> = row.get("reminder_time")?;
     let reminder_date: Option<String> = row.get("reminder_date")?;
     let deadline_date: Option<String> = row.get("deadline_date")?;
+    let schedule_version: Option<i64> = row.get("schedule_version")?;
     Ok(TodoTask {
         id: row.get("id")?,
         series_id: row.get("series_id")?,
@@ -2062,6 +2181,16 @@ fn read_task(row: &Row<'_>) -> rusqlite::Result<TodoTask> {
         quest_line: parse_quest_line(&row.get::<_, String>("quest_line")?)?,
         state: parse_state(&row.get::<_, String>("status")?)?,
         recurrence: parse_recurrence(&row.get::<_, String>("recurrence")?)?,
+        schedule_version: schedule_version
+            .map(|value| {
+                u8::try_from(value).map_err(|_| {
+                    sql_conversion(CoreError::validation("数据库 schedule_version 无效"))
+                })
+            })
+            .transpose()?,
+        repeat_every_days: u8::try_from(row.get::<_, i64>("repeat_every_days")?)
+            .map_err(|_| sql_conversion(CoreError::validation("数据库 repeat_every_days 无效")))?,
+        alarm_enabled: row.get::<_, i64>("alarm_enabled")? != 0,
         sort_order: row.get("sort_order")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
@@ -2097,17 +2226,20 @@ fn upsert(transaction: &Transaction<'_>, task: &TodoTask) -> CoreResult<()> {
         r#"
         INSERT INTO tasks(
           id, series_id, title, time_type, period_start, quest_line, status,
-          recurrence, sort_order, created_at, updated_at, settled_at, reminder_time,
+          recurrence, schedule_version, repeat_every_days, alarm_enabled,
+          sort_order, created_at, updated_at, settled_at, reminder_time,
           reminder_date, deadline_date
-        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+        ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
         ON CONFLICT(id) DO UPDATE SET
           series_id = excluded.series_id, title = excluded.title,
           time_type = excluded.time_type, period_start = excluded.period_start,
           quest_line = excluded.quest_line, status = excluded.status,
-          recurrence = excluded.recurrence, sort_order = excluded.sort_order,
-          created_at = excluded.created_at, updated_at = excluded.updated_at,
-          settled_at = excluded.settled_at, reminder_time = excluded.reminder_time,
-          reminder_date = excluded.reminder_date, deadline_date = excluded.deadline_date
+          recurrence = excluded.recurrence, schedule_version = excluded.schedule_version,
+          repeat_every_days = excluded.repeat_every_days, alarm_enabled = excluded.alarm_enabled,
+          sort_order = excluded.sort_order, created_at = excluded.created_at,
+          updated_at = excluded.updated_at, settled_at = excluded.settled_at,
+          reminder_time = excluded.reminder_time, reminder_date = excluded.reminder_date,
+          deadline_date = excluded.deadline_date
         "#,
         params![
             task.id,
@@ -2119,6 +2251,9 @@ fn upsert(transaction: &Transaction<'_>, task: &TodoTask) -> CoreResult<()> {
             quest_line_wire(&task.quest_line),
             state_wire(task.state),
             recurrence_wire(task.recurrence),
+            task.schedule_version.map(i64::from),
+            i64::from(task.repeat_every_days),
+            i64::from(task.alarm_enabled),
             task.sort_order,
             task.created_at,
             task.updated_at,

@@ -4,11 +4,13 @@ import WooTodoCore
 struct FullTaskInput {
     let title: String
     let categoryID: String
+    /// 新建任务始终有日期；只有编辑旧的无日期任务时才可能为 nil。
     let startDate: Date?
     let endDate: Date?
     let reminderTime: TaskReminderTime?
     let reminderDate: Date?
     let recurrence: TaskRecurrence
+    let alarmEnabled: Bool
 }
 
 enum FullTaskEditorMode {
@@ -21,13 +23,16 @@ struct FullTaskEditorView: View {
     @State private var title: String
     @State private var categoryName: String
     @State private var categoryError: String?
-    @State private var dateRangeEnabled: Bool
     @State private var startDate: Date
+    @State private var hasStartDate: Bool
     @State private var endDateEnabled: Bool
     @State private var endDate: Date
+    @State private var repeatEnabled: Bool
+    @State private var repeatWeekly: Bool
     @State private var reminderEnabled: Bool
     @State private var reminderDate: Date
-    @State private var dailyRepeat: Bool
+    @State private var reminderClock: Date
+    @State private var alarmEnabled: Bool
     @State private var localCategories: [TaskCategory]
     @State private var showingCategories = false
 
@@ -49,35 +54,39 @@ struct FullTaskEditorView: View {
         self.save = save
         let resolvedCategories = categories.isEmpty ? TaskCategory.defaults : categories
         _localCategories = State(initialValue: resolvedCategories)
+        let today = Calendar.current.startOfDay(for: Date())
         switch mode {
         case .create:
             _title = State(initialValue: "")
             _categoryName = State(initialValue: "")
-            _dateRangeEnabled = State(initialValue: false)
-            _startDate = State(initialValue: Calendar.current.startOfDay(for: Date()))
+            _startDate = State(initialValue: today)
+            _hasStartDate = State(initialValue: true)
             _endDateEnabled = State(initialValue: false)
-            _endDate = State(initialValue: Calendar.current.startOfDay(for: Date()))
+            _endDate = State(initialValue: today)
+            _repeatEnabled = State(initialValue: false)
+            _repeatWeekly = State(initialValue: false)
             _reminderEnabled = State(initialValue: false)
-            _reminderDate = State(initialValue: Self.defaultReminderDate)
-            _dailyRepeat = State(initialValue: false)
+            _reminderDate = State(initialValue: today)
+            _reminderClock = State(initialValue: Self.defaultReminderClock)
+            _alarmEnabled = State(initialValue: false)
         case let .edit(task):
             _title = State(initialValue: task.title)
             _categoryName = State(initialValue: resolvedCategories.first(where: {
                 $0.id == task.categoryID && $0.id != TaskCategory.inboxID
             })?.name ?? "")
-            _dateRangeEnabled = State(initialValue: task.startDate != nil)
-            _startDate = State(initialValue: task.startDate ?? Date())
-            _endDateEnabled = State(initialValue: {
-                guard let start = task.startDate, let end = task.endDate else {
-                    return false
-                }
-                let calendar = TodoTask.protocolCalendar
-                return calendar.startOfDay(for: end) > calendar.startOfDay(for: start)
-            }())
-            _endDate = State(initialValue: task.endDate ?? task.startDate ?? Date())
+            _startDate = State(initialValue: task.startDate ?? today)
+            _hasStartDate = State(initialValue: task.startDate != nil)
+            // 有结束日期就保留；nil 明确表示无限，不能自动补成单日。
+            // 旧 v1 重复任务的 end == start 是历史“无截止”，编辑时不要当成单日截止。
+            let editEndDate = task.normalizedEditEndDate(task.endDate)
+            _endDateEnabled = State(initialValue: editEndDate != nil)
+            _endDate = State(initialValue: editEndDate ?? task.startDate ?? today)
+            _repeatEnabled = State(initialValue: task.recurrence.isRepeating)
+            _repeatWeekly = State(initialValue: task.recurrence == .weekly)
             _reminderEnabled = State(initialValue: task.reminderTime != nil)
-            _reminderDate = State(initialValue: Self.date(for: task.reminderTime))
-            _dailyRepeat = State(initialValue: task.recurrence == .daily)
+            _reminderDate = State(initialValue: task.reminderDate ?? task.startDate ?? today)
+            _reminderClock = State(initialValue: Self.clock(for: task.reminderTime))
+            _alarmEnabled = State(initialValue: task.alarmEnabled)
         }
     }
 
@@ -115,33 +124,60 @@ struct FullTaskEditorView: View {
                 }
             }
 
-            Toggle("设置任务日期", isOn: $dateRangeEnabled)
-
-            if dateRangeEnabled {
-                DatePicker("任务日期", selection: $startDate, displayedComponents: .date)
-                Toggle("设置结束日期", isOn: $endDateEnabled)
-                if endDateEnabled {
-                    DatePicker("结束日期", selection: $endDate, displayedComponents: .date)
-                    if startDate > endDate {
-                        Text("任务日期不能晚于结束日期")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
+            VStack(alignment: .leading, spacing: 8) {
+                if allowsUndatedEditing {
+                    Toggle("设置任务日期", isOn: $hasStartDate)
                 }
-                Toggle("每天重复", isOn: $dailyRepeat)
-                if dailyRepeat {
-                    Text("每天生成一条新任务；前一天未完成会自动记为放弃。")
+                if hasStartDate {
+                    DatePicker("任务日期", selection: $startDate, displayedComponents: .date)
+                    Toggle("设置截止日期", isOn: $endDateEnabled)
+                    if endDateEnabled {
+                        DatePicker("截止日期", selection: $endDate, displayedComponents: .date)
+                        Text("截止日包含当天；关闭开关表示没有截止，任务会一直有效。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if startDate > endDate {
+                            Text("任务日期不能晚于截止日期")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                } else {
+                    Text("这是旧版无日期任务，可保持未安排；设置日期后按新规则保存。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Toggle("在指定时间提醒", isOn: $reminderEnabled)
+            }
+
+            if hasStartDate {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("重复", isOn: $repeatEnabled)
+                    if repeatEnabled {
+                        Picker("重复周期", selection: $repeatWeekly) {
+                            Text("每天").tag(false)
+                            Text("每周").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        if endDateEnabled {
+                            Text("每一期从各自的日期开始，截止日始终按上面设置的系列截止日。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("没有截止日，会按周期一直生成。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("提醒", isOn: $reminderEnabled)
                 if reminderEnabled {
-                    DatePicker(
-                        "提醒时间",
-                        selection: $reminderDate,
-                        displayedComponents: .hourAndMinute
-                    )
-                    Text("提醒会在任务日期当天的这个时间触发。")
+                    DatePicker("提醒日期", selection: $reminderDate, displayedComponents: .date)
+                    DatePicker("提醒时间", selection: $reminderClock, displayedComponents: .hourAndMinute)
+                    Toggle("系统闹钟", isOn: $alarmEnabled)
+                    Text("系统闹钟仅作用于 Android；macOS 使用本地通知。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -154,7 +190,7 @@ struct FullTaskEditorView: View {
                 Button("保存", action: commit)
                     .keyboardShortcut(.defaultAction)
                     .disabled(normalizedTitle.isEmpty || (
-                        dateRangeEnabled && endDateEnabled && startDate > endDate
+                        hasStartDate && endDateEnabled && startDate > endDate
                     ))
             }
         }
@@ -179,22 +215,24 @@ struct FullTaskEditorView: View {
                 }
             }
         }
-        .onChange(of: dateRangeEnabled) { _, enabled in
-            if !enabled {
-                reminderEnabled = false
-                dailyRepeat = false
-                endDateEnabled = false
-            } else if endDateEnabled && startDate > endDate {
+        .onChange(of: endDateEnabled) { _, enabled in
+            if enabled && endDate < startDate {
                 endDate = startDate
             }
         }
         .onChange(of: startDate) { _, value in
             if endDate < value { endDate = value }
         }
-        .onChange(of: endDateEnabled) { _, enabled in
-            if enabled && endDate < startDate {
+        .onChange(of: hasStartDate) { _, enabled in
+            if !enabled {
+                endDateEnabled = false
+                repeatEnabled = false
+            } else if endDate < startDate {
                 endDate = startDate
             }
+        }
+        .onChange(of: reminderEnabled) { _, enabled in
+            if !enabled { alarmEnabled = false }
         }
     }
 
@@ -203,23 +241,33 @@ struct FullTaskEditorView: View {
         return false
     }
 
+    /// 仅旧的无日期任务允许在编辑时继续保持未安排。
+    private var allowsUndatedEditing: Bool {
+        guard case let .edit(task) = mode else { return false }
+        return task.startDate == nil
+    }
+
     private var normalizedTitle: String {
         title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func commit() {
         guard !normalizedTitle.isEmpty else { return }
-        if dateRangeEnabled && endDateEnabled && startDate > endDate { return }
+        if hasStartDate && endDateEnabled && startDate > endDate { return }
+        guard hasStartDate || (!endDateEnabled && !repeatEnabled) else { return }
         guard let categoryID = resolvedCategoryID() else { return }
         let reminder = resolvedReminder()
         save(FullTaskInput(
             title: normalizedTitle,
             categoryID: categoryID,
-            startDate: dateRangeEnabled ? startDate : nil,
-            endDate: dateRangeEnabled && endDateEnabled ? endDate : nil,
+            startDate: hasStartDate ? Calendar.current.startOfDay(for: startDate) : nil,
+            endDate: hasStartDate && endDateEnabled
+                ? Calendar.current.startOfDay(for: endDate)
+                : nil,
             reminderTime: reminder.time,
             reminderDate: reminder.date,
-            recurrence: dateRangeEnabled && dailyRepeat ? .daily : .once
+            recurrence: repeatEnabled ? (repeatWeekly ? .weekly : .daily) : .once,
+            alarmEnabled: reminder.time != nil && alarmEnabled
         ))
         dismiss()
     }
@@ -251,43 +299,34 @@ struct FullTaskEditorView: View {
         }
     }
 
-    /// 编辑时保留显式提醒日期；无任务日期的提醒任务不因修改普通字段被清除。
     private func resolvedReminder() -> (time: TaskReminderTime?, date: Date?) {
-        switch mode {
-        case .create:
-            guard dateRangeEnabled, reminderEnabled else { return (nil, nil) }
-            return (selectedReminderTime, nil)
-        case let .edit(task):
-            if dateRangeEnabled {
-                guard reminderEnabled else { return (nil, nil) }
-                return (selectedReminderTime, task.reminderDate)
-            }
-            if task.startDate == nil, let time = task.reminderTime {
-                return (time, task.reminderDate)
-            }
+        guard reminderEnabled else {
             return (nil, nil)
         }
-    }
-
-    private var selectedReminderTime: TaskReminderTime? {
-        let components = Calendar.current.dateComponents([.hour, .minute], from: reminderDate)
-        return try? TaskReminderTime(
+        let components = Calendar.current.dateComponents(
+            [.hour, .minute],
+            from: reminderClock
+        )
+        guard let time = try? TaskReminderTime(
             hour: components.hour ?? 0,
             minute: components.minute ?? 0
-        )
+        ) else {
+            return (nil, nil)
+        }
+        return (time, Calendar.current.startOfDay(for: reminderDate))
     }
 
-    private static var defaultReminderDate: Date {
+    private static var defaultReminderClock: Date {
         Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date()
     }
 
-    private static func date(for reminderTime: TaskReminderTime?) -> Date {
-        guard let reminderTime else { return defaultReminderDate }
+    private static func clock(for reminderTime: TaskReminderTime?) -> Date {
+        guard let reminderTime else { return defaultReminderClock }
         return Calendar.current.date(
             bySettingHour: reminderTime.hour,
             minute: reminderTime.minute,
             second: 0,
             of: Date()
-        ) ?? defaultReminderDate
+        ) ?? defaultReminderClock
     }
 }

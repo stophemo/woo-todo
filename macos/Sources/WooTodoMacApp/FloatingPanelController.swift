@@ -124,6 +124,7 @@ final class FloatingPanelController: NSWindowController {
     private static let currentStateModelVersion = 2
 
     private let defaults: UserDefaults
+    private let store: TodayStore
     private let contentContainer = NSView()
     private let solidBackgroundView = AppearanceAwareBackgroundView()
     private let effectView = NSVisualEffectView()
@@ -166,6 +167,7 @@ final class FloatingPanelController: NSWindowController {
         defaults: UserDefaults = .standard
     ) {
         self.defaults = defaults
+        self.store = store
         defaults.register(defaults: [
             PreferenceKey.blurEnabled: true,
             PreferenceKey.clickThrough: false,
@@ -199,6 +201,8 @@ final class FloatingPanelController: NSWindowController {
 
     func show() {
         guard let window else { return }
+        // 悬浮面板的待办列表同样先结算，不能继续展示已过期的上一期实例。
+        store.settleRecurringTasks()
         if window.setFrameUsingName(PanelFramePolicy.autosaveName) {
             migratePanelFrameIfNeeded(window)
         } else {

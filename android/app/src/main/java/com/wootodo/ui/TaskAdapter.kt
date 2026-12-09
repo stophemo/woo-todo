@@ -15,6 +15,7 @@ import com.wootodo.domain.TaskCategories
 import com.wootodo.domain.TaskCategory
 import com.wootodo.domain.TaskDateRules
 import com.wootodo.domain.TaskDateState
+import com.wootodo.domain.TaskRecurrence
 import com.wootodo.domain.TaskStatus
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -194,8 +195,10 @@ internal class TaskAdapter(
         if (task.categoryId != TaskCategories.INBOX_ID) {
             add(TaskCategories.resolveName(task.categoryId, categories))
         }
-        if (task.startDate == null || task.endDate == null) {
+        if (task.startDate == null) {
             add(itemViewContextString(R.string.section_unscheduled))
+        } else if (task.endDate == null) {
+            add(itemViewContextString(R.string.task_date_from, task.startDate.format(dateFormatter)))
         } else if (task.startDate == task.endDate) {
             add(task.startDate.format(dateFormatter))
         } else {
@@ -208,8 +211,16 @@ internal class TaskAdapter(
             val days = ChronoUnit.DAYS.between(task.endDate, today)
             add(itemViewContextString(R.string.task_overdue_days, days))
         }
-        if (task.recurrence == com.wootodo.domain.TaskRecurrence.DAILY) {
-            add(itemViewContextString(R.string.repeat_daily))
+        if (task.recurrence == TaskRecurrence.DAILY) {
+            add(
+                itemViewContextString(
+                    if (task.repeatEveryDays >= WEEKLY_REPEAT_EVERY_DAYS) {
+                        R.string.repeat_weekly
+                    } else {
+                        R.string.repeat_daily
+                    },
+                ),
+            )
         }
         task.reminderTime?.let { time ->
             val reminderDate = task.reminderDate ?: task.startDate ?: today
@@ -232,6 +243,7 @@ internal class TaskAdapter(
     private companion object {
         const val VIEW_TYPE_HEADER = 0
         const val VIEW_TYPE_TASK = 1
+        const val WEEKLY_REPEAT_EVERY_DAYS = 7
         val dateFormatter: DateTimeFormatter =
             DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
     }

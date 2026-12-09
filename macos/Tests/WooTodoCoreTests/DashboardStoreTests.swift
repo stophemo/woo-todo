@@ -38,6 +38,42 @@ struct DashboardStoreTests {
         #expect(edited.categoryID == "extra")
         #expect(edited.startDate == nil)
         #expect(edited.endDate == nil)
+        // 旧的无日期任务保持 v1，不能在编辑时被悄悄升级。
+        #expect(edited.scheduleVersion == 1)
+    }
+
+    @Test("旧每日任务改标题不会把同日结束升级为单日截止")
+    func editingLegacyDailyTitleKeepsNoDeadline() throws {
+        let now = date("2026-07-17T10:00:00+08:00")
+        var legacy = try TodoTask(
+            title: "旧每日",
+            categoryID: "main",
+            startDate: date("2026-07-17"),
+            endDate: date("2026-07-17"),
+            createdAt: now,
+            recurrence: .daily,
+            scheduleVersion: 1
+        )
+        // 模拟备份恢复等绕过构造器归一化的旧 v1 原始记录。
+        legacy.endDate = legacy.startDate
+        let repository = DashboardMemoryRepository(tasks: [legacy])
+        let store = DashboardStore(repository: repository, now: { now })
+        store.reload()
+
+        store.edit(
+            id: legacy.id,
+            title: "改过标题的旧每日",
+            categoryID: "main",
+            startDate: legacy.startDate,
+            endDate: legacy.endDate,
+            reminderTime: nil,
+            recurrence: .daily
+        )
+
+        let edited = try #require(repository.tasks.first)
+        #expect(edited.title == "改过标题的旧每日")
+        #expect(edited.endDate == nil)
+        #expect(edited.scheduleVersion == 2)
     }
 
     @Test("列表分组包含逾期、今天、未安排和今天完成")

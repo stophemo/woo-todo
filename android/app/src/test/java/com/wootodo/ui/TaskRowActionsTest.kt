@@ -2,6 +2,7 @@ package com.wootodo.ui
 
 import com.wootodo.R
 import com.wootodo.domain.Task
+import com.wootodo.domain.TaskRecurrence
 import com.wootodo.domain.TaskStatus
 import java.time.LocalDate
 import java.time.LocalTime
@@ -80,6 +81,10 @@ class TaskRowActionsTest {
             settledAt = null,
             reminderDate = LocalDate.of(2026, 7, 16),
             reminderTime = LocalTime.of(9, 30),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 2,
+            repeatEveryDays = 7,
+            alarmEnabled = true,
         )
 
         val draft = task.toRestoreDraft()
@@ -91,5 +96,9 @@ class TaskRowActionsTest {
         assertEquals(task.sortOrder, draft.sortOrder)
         assertEquals(task.reminderDate, draft.reminderDate)
         assertEquals(task.reminderTime, draft.reminderTime)
+        assertEquals(task.recurrence, draft.recurrence)
+        assertEquals(task.scheduleVersion, draft.scheduleVersion)
+        assertEquals(task.repeatEveryDays, draft.repeatEveryDays)
+        assertEquals(task.alarmEnabled, draft.alarmEnabled)
     }
 }

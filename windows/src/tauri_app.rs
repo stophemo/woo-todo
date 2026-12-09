@@ -76,6 +76,9 @@ struct TaskView {
     quest_line: QuestLine,
     state: TaskState,
     recurrence: Recurrence,
+    schedule_version: Option<u8>,
+    repeat_every_days: u8,
+    alarm_enabled: bool,
     reminder_time: Option<String>,
     reminder_date: Option<NaiveDate>,
     deadline_date: Option<NaiveDate>,
@@ -93,6 +96,9 @@ impl From<TodoTask> for TaskView {
             quest_line: task.quest_line,
             state: task.state,
             recurrence: task.recurrence,
+            schedule_version: task.schedule_version,
+            repeat_every_days: task.repeat_every_days,
+            alarm_enabled: task.alarm_enabled,
             reminder_time: task.reminder_time.map(ReminderTime::wire_value),
             reminder_date: task.reminder_date,
             deadline_date: task.deadline_date,
@@ -152,13 +158,21 @@ struct LocalSyncSummary {
 struct CreateTaskInput {
     title: String,
     time_type: TimeType,
-    target_date: NaiveDate,
+    /// 闲时任务可以没有日期；旧客户端/旧任务编辑时保持 null。
+    #[serde(default)]
+    target_date: Option<NaiveDate>,
     quest_line: QuestLine,
     repeats: bool,
     reminder_time: Option<String>,
     #[serde(default)]
     reminder_date: Option<NaiveDate>,
     deadline_date: Option<NaiveDate>,
+    #[serde(default)]
+    schedule_version: Option<u8>,
+    #[serde(default)]
+    repeat_every_days: Option<u8>,
+    #[serde(default)]
+    alarm_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -207,19 +221,34 @@ fn create_task(
         .map(|value| ReminderTime::parse(&value))
         .transpose()
         .map_err(|error| error.to_string())?;
+    // UI 只会在 day 上发送 v2；这里再兜底一次，避免旧前端把 v2 带到
+    // week/month/someday 而被核心校验拒绝。
+    let schedule_version = if input.time_type == TimeType::Day {
+        input.schedule_version
+    } else {
+        None
+    };
+    let repeat_every_days = if input.time_type == TimeType::Day {
+        input.repeat_every_days.unwrap_or(1)
+    } else {
+        1
+    };
     {
         let mut repository = lock(&state.repository, "任务库")?;
         repository
-            .create(
+            .create_with_schedule(
                 &input.title,
                 input.time_type,
-                input.target_date,
+                input.target_date.unwrap_or_else(today_shanghai),
                 input.quest_line,
                 input.repeats,
                 reminder_time,
                 input.reminder_date,
                 input.deadline_date,
                 now_millis(),
+                schedule_version,
+                repeat_every_days,
+                input.alarm_enabled.unwrap_or(false),
             )
             .map_err(|error| error.to_string())?;
     }
@@ -241,18 +270,54 @@ fn update_task(
         .map_err(|error| error.to_string())?;
     {
         let mut repository = lock(&state.repository, "任务库")?;
+        let existing = repository
+            .find(&input.id)
+            .map_err(|error| error.to_string())?;
+        // v2 只允许 day。从 v2 每日任务切换到周/月/闲时时必须真正清掉
+        // 版本与间隔；不能用“缺省字段回退旧值”把 v2 带到非 day 任务上。
+        let schedule_version = if input.task.time_type == TimeType::Day {
+            input
+                .task
+                .schedule_version
+                .or_else(|| existing.as_ref().and_then(|task| task.schedule_version))
+        } else {
+            None
+        };
+        let repeat_every_days = if input.task.time_type == TimeType::Day {
+            input
+                .task
+                .repeat_every_days
+                .or_else(|| existing.as_ref().map(|task| task.repeat_every_days))
+                .unwrap_or(1)
+        } else {
+            1
+        };
         repository
-            .update(
+            .update_with_schedule(
                 &input.id,
                 &input.task.title,
                 input.task.time_type,
-                input.task.target_date,
+                input
+                    .task
+                    .target_date
+                    .or_else(|| existing.as_ref().and_then(|task| task.period_start))
+                    .unwrap_or_else(today_shanghai),
                 input.task.quest_line,
                 input.task.repeats,
                 reminder_time,
                 input.task.reminder_date,
                 input.task.deadline_date,
                 now_millis(),
+                schedule_version,
+                repeat_every_days,
+                // 未显式提交时保留 Android 写入的闹钟开关；清空提醒时间则会
+                // 同时关闭闹钟，避免 alarmEnabled 与 reminderTime 组合非法。
+                reminder_time.is_some()
+                    && input
+                        .task
+                        .alarm_enabled
+                        .or_else(|| existing.as_ref().map(|task| task.alarm_enabled))
+                        .unwrap_or(false),
             )
             .map_err(|error| error.to_string())?;
     }
@@ -881,7 +946,8 @@ pub fn run() -> Result<(), String> {
             if let Ok(repository) = state.repository.lock()
                 && let Ok(tasks) = repository.fetch_all()
             {
-                let _ = crate::notifications::reconcile(&tasks);
+                let deleted = repository.deleted_task_ids().unwrap_or_default();
+                let _ = crate::notifications::reconcile(&tasks, &deleted);
             }
 
             let shortcuts = lock(&state.settings, "设置")?.shortcuts.clone();
@@ -1248,7 +1314,8 @@ fn after_task_change(state: &RuntimeState) {
     if let Ok(repository) = state.repository.lock()
         && let Ok(tasks) = repository.fetch_all()
     {
-        let _ = crate::notifications::reconcile(&tasks);
+        let deleted = repository.deleted_task_ids().unwrap_or_default();
+        let _ = crate::notifications::reconcile(&tasks, &deleted);
     }
 }
 

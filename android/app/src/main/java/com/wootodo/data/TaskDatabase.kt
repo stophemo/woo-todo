@@ -61,6 +61,34 @@ class TaskDatabase(
                 )
             }
         }
+        if (oldVersion < 16) {
+            addColumnIfMissing(database, "tasks", "schedule_version", "INTEGER")
+            addColumnIfMissing(
+                database,
+                "tasks",
+                "repeat_every_days",
+                "INTEGER NOT NULL DEFAULT 1",
+            )
+            addColumnIfMissing(
+                database,
+                "tasks",
+                "alarm_enabled",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+            addColumnIfMissing(database, SQLiteTrashTable.TABLE, "schedule_version", "INTEGER")
+            addColumnIfMissing(
+                database,
+                SQLiteTrashTable.TABLE,
+                "repeat_every_days",
+                "INTEGER NOT NULL DEFAULT 1",
+            )
+            addColumnIfMissing(
+                database,
+                SQLiteTrashTable.TABLE,
+                "alarm_enabled",
+                "INTEGER NOT NULL DEFAULT 0",
+            )
+        }
         if (oldVersion < 11) {
             removeUnusedLegacyCategories(database)
         }
@@ -145,7 +173,10 @@ class TaskDatabase(
                 settled_at INTEGER,
                 reminder_time TEXT,
                 reminder_date TEXT,
-                deadline_date TEXT
+                deadline_date TEXT,
+                schedule_version INTEGER,
+                repeat_every_days INTEGER NOT NULL DEFAULT 1,
+                alarm_enabled INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -182,6 +213,9 @@ class TaskDatabase(
                 reminder_time TEXT,
                 reminder_date TEXT,
                 deadline_date TEXT,
+                schedule_version INTEGER,
+                repeat_every_days INTEGER NOT NULL DEFAULT 1,
+                alarm_enabled INTEGER NOT NULL DEFAULT 0,
                 deleted_at INTEGER NOT NULL
             )
             """.trimIndent(),
@@ -510,6 +544,17 @@ class TaskDatabase(
             arrayOf(tableName),
         ).use { it.moveToFirst() }
 
+    private fun addColumnIfMissing(
+        database: SQLiteDatabase,
+        tableName: String,
+        columnName: String,
+        definition: String,
+    ) {
+        if (!columnExists(database, tableName, columnName)) {
+            database.execSQL("ALTER TABLE $tableName ADD COLUMN $columnName $definition")
+        }
+    }
+
     private fun columnExists(database: SQLiteDatabase, tableName: String, columnName: String): Boolean =
         database.rawQuery("PRAGMA table_info($tableName)", null).use { cursor ->
             val nameIndex = cursor.getColumnIndexOrThrow("name")
@@ -519,6 +564,6 @@ class TaskDatabase(
 
     private companion object {
         const val DATABASE_NAME = "woo-todo.db"
-        const val DATABASE_VERSION = 15
+        const val DATABASE_VERSION = 16
     }
 }

@@ -15,9 +15,11 @@ public struct RecurringSettlement: Equatable, Sendable {
     }
 }
 
-/// 每天重复任务的本机结算：
-/// 过期未完成的上一条标记为放弃，并按日期生成下一条；已完成/已放弃的上一条继续生成下一条。
-/// 同一台设备重复执行、不同设备并发执行都使用确定性的 occurrence id，结果保持幂等。
+/// 每天/每周重复任务的本机结算：
+/// 过期未完成的那一期标记为放弃；已完成/已放弃后继续生成当前这一期。
+/// 每一期的 start 是该期日期，end 固定为系列截止（nil 表示无限）。
+/// 同一台设备重复执行、不同设备并发执行都使用确定性的 occurrence id，结果保持幂等；
+/// 旧系列只补当前这一期，不重建多年历史。
 public enum RecurringTaskSettler {
     public static func settle(
         tasks: [TodoTask],
@@ -30,76 +32,182 @@ public enum RecurringTaskSettler {
         let originalTasksByID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
         var tasksByID = originalTasksByID
         var occurrenceKeys = Set(tasks.compactMap { task -> String? in
-            guard task.recurrence == .daily, let start = task.startDate else { return nil }
+            guard let start = task.startDate else { return nil }
             return occurrenceKey(seriesID: task.seriesID, startDate: start)
         })
-        var queue = tasks.sorted {
-            ($0.startDate ?? .distantFuture) < ($1.startDate ?? .distantFuture)
-        }
-        var index = 0
 
-        while index < queue.count {
-            var task = queue[index]
-            index += 1
-            guard task.recurrence == .daily,
-                  let startDate = task.startDate,
-                  let endDate = task.endDate else { continue }
-            let start = calendar.startOfDay(for: startDate)
-            let end = calendar.startOfDay(for: endDate)
-            guard end < todayStart else { continue }
+        // 同一条 series 可能同时包含历史 daily 实例和当前已改成 once/无日期的实例，
+        // 因此分组必须包含全部成员，不能先过滤重复任务。
+        let seriesGroups = Dictionary(grouping: tasks, by: \.seriesID)
 
-            if task.status == .pending {
-                let expiration = calendar.startOfDay(for: end)
-                task.status = .pass
-                task.completedAt = expiration
-                task.updatedAt = max(task.updatedAt, expiration)
-                tasksByID[task.id] = task
+        for (seriesID, seriesTasks) in seriesGroups {
+            let liveTasks = seriesTasks.filter { !deletedTaskIDs.contains($0.id) }
+            guard !liveTasks.isEmpty else { continue }
+
+            // seriesId 在编辑重复或日期时保持不变；最新成员改成 once 或无日期表示
+            // 用户已关闭重复，即使它后来改了日期，也不能从更早的历史实例复活。
+            let sortedByUpdate = seriesTasks.sorted {
+                isOrderedBefore($0, $1, startFirst: false, calendar: calendar)
+            }
+            guard let latestOverall = sortedByUpdate.last,
+                  !deletedTaskIDs.contains(latestOverall.id),
+                  latestOverall.recurrence.isRepeating,
+                  latestOverall.startDate != nil else { continue }
+
+            let sortedByStart = seriesTasks.filter {
+                $0.recurrence.isRepeating && $0.startDate != nil
+            }.sorted {
+                isOrderedBefore($0, $1, startFirst: true, calendar: calendar)
+            }
+            guard let latest = sortedByStart.last,
+                  !deletedTaskIDs.contains(latest.id),
+                  let latestStartRaw = latest.startDate else { continue }
+            let latestStart = calendar.startOfDay(for: latestStartRaw)
+            let periodDays = latest.recurrence.periodDays
+            let cutoff = seriesCutoff(latest, calendar: calendar)
+
+            // 同一系列残留的更早 pending 重复实例统一记为过期，避免同时出现多个当前实例。
+            for task in liveTasks
+            where task.status == .pending && task.recurrence.isRepeating {
+                guard let rawStart = task.startDate else { continue }
+                let start = calendar.startOfDay(for: rawStart)
+                let redundant = start < latestStart
+                    || (start == latestStart && task.id != latest.id)
+                guard redundant else { continue }
+                let expiration = min(
+                    occurrenceWindowEnd(start: start, periodDays: periodDays, cutoff: cutoff, calendar: calendar),
+                    todayStart
+                )
+                guard start <= expiration else { continue }
+                pass(task, expiration: expiration, tasksByID: &tasksByID)
             }
 
-            guard let duration = calendar.dateComponents(
+            let latestExpired = todayStart > occurrenceWindowEnd(
+                start: latestStart,
+                periodDays: periodDays,
+                cutoff: cutoff,
+                calendar: calendar
+            )
+            if latest.status == .pending && latestExpired {
+                pass(
+                    latest,
+                    expiration: occurrenceWindowEnd(
+                        start: latestStart,
+                        periodDays: periodDays,
+                        cutoff: cutoff,
+                        calendar: calendar
+                    ),
+                    tasksByID: &tasksByID
+                )
+            }
+
+            // 已结算的上一期从它之后的下一个对齐日期继续推进；完成当天不再生成同一期，
+            // 旧长期系列的完成时间也不会被误当成 startDate。
+            let anchorDay: Date
+            if latest.status == .pending {
+                anchorDay = latestStart
+            } else {
+                let settlementDay = calendar.startOfDay(
+                    for: latest.completedAt ?? latest.updatedAt
+                )
+                anchorDay = nextOccurrenceAfter(
+                    start: latestStart,
+                    periodDays: periodDays,
+                    day: settlementDay,
+                    calendar: calendar
+                )
+            }
+
+            guard anchorDay <= todayStart else { continue }
+            // 系列截止日已过，不再恢复新实例；已存在的当前 pending 仍按过期规则放弃。
+            if let cutoff, cutoff < todayStart { continue }
+
+            let days = calendar.dateComponents(
                 [.day],
-                from: start,
-                to: end
-            ).day.map({ $0 + 1 }), duration > 0 else { continue }
-            guard let nextStart = calendar.date(byAdding: .day, value: 1, to: end),
-                  let nextEnd = calendar.date(
-                      byAdding: .day,
-                      value: duration - 1,
-                      to: nextStart
-                  ) else { continue }
-            let shift = calendar.dateComponents([.day], from: start, to: nextStart).day ?? 1
-            let nextReminderDate = task.reminderDate.flatMap {
-                calendar.date(byAdding: .day, value: shift, to: $0)
+                from: anchorDay,
+                to: todayStart
+            ).day ?? 0
+            let steps = days / periodDays
+            guard let currentStart = calendar.date(
+                byAdding: .day,
+                value: steps * periodDays,
+                to: anchorDay
+            ), currentStart >= anchorDay else { continue }
+            if let cutoff, currentStart > cutoff { continue }
+            if currentStart <= latestStart && latest.status != .pending { continue }
+            if currentStart == latestStart && latest.status == .pending && !latestExpired {
+                continue
+            }
+            if hasTombstoneBarrier(
+                seriesID: seriesID,
+                latestStart: latestStart,
+                currentStart: currentStart,
+                periodDays: periodDays,
+                deletedTaskIDs: deletedTaskIDs,
+                calendar: calendar
+            ) {
+                continue
             }
 
-            let nextID = occurrenceID(seriesID: task.seriesID, startDate: nextStart)
-            if deletedTaskIDs.contains(nextID) {
-                // 删除过一次 occurrence 表示这条序列到此为止，避免每天重新复活。
-                continue
-            }
-            let key = occurrenceKey(seriesID: task.seriesID, startDate: nextStart)
-            if tasksByID[nextID] != nil || occurrenceKeys.contains(key) {
-                continue
+            let nextID = occurrenceID(seriesID: seriesID, startDate: currentStart)
+            if deletedTaskIDs.contains(nextID) { continue }
+            let key = occurrenceKey(seriesID: seriesID, startDate: currentStart)
+            if tasksByID[nextID] != nil || occurrenceKeys.contains(key) { continue }
+
+            let shift = calendar.dateComponents(
+                [.day],
+                from: latestStart,
+                to: currentStart
+            ).day ?? periodDays
+            // reminderDate 是系列通知相位。正偏移的首个通知日属于系列锚点，
+            // 跨过它以后按 occurrence 间隔推进，不能被取模后重新提前。
+            let nextReminderDate = latest.reminderDate.flatMap { reminder -> Date? in
+                let reminderDay = calendar.startOfDay(for: reminder)
+                let offset = calendar.dateComponents(
+                    [.day],
+                    from: latestStart,
+                    to: reminderDay
+                ).day ?? 0
+                if offset < 0 {
+                    return calendar.date(byAdding: .day, value: offset, to: currentStart)
+                }
+                var candidate = reminderDay
+                if candidate < currentStart {
+                    let gap = calendar.dateComponents(
+                        [.day],
+                        from: candidate,
+                        to: currentStart
+                    ).day ?? 0
+                    let jumps = (gap + periodDays - 1) / periodDays
+                    candidate = calendar.date(
+                        byAdding: .day,
+                        value: jumps * periodDays,
+                        to: candidate
+                    ) ?? candidate
+                }
+                return candidate
             }
             guard let nextTask = try? TodoTask(
                 id: nextID,
-                seriesID: task.seriesID,
-                title: task.title,
-                categoryID: task.categoryID,
-                startDate: nextStart,
-                endDate: nextEnd,
-                sortIndex: task.sortIndex,
+                seriesID: latest.seriesID,
+                title: latest.title,
+                categoryID: latest.categoryID,
+                startDate: currentStart,
+                endDate: cutoff,
+                sortIndex: latest.sortIndex,
                 createdAt: now,
                 updatedAt: now,
-                reminderTime: task.reminderTime,
+                reminderTime: latest.reminderTime,
                 reminderDate: nextReminderDate,
-                recurrence: .daily
+                recurrence: latest.recurrence,
+                repeatEveryDays: periodDays,
+                alarmEnabled: latest.alarmEnabled,
+                scheduleVersion: 2
             ) else {
                 continue
             }
             tasksByID[nextID] = nextTask
             occurrenceKeys.insert(key)
-            queue.append(nextTask)
         }
 
         let updatedTasks = tasksByID.compactMap { id, task in
@@ -114,6 +222,98 @@ public enum RecurringTaskSettler {
             updatedTasks: updatedTasks,
             createdTasks: createdTasks
         )
+    }
+
+    private static func isOrderedBefore(
+        _ lhs: TodoTask,
+        _ rhs: TodoTask,
+        startFirst: Bool,
+        calendar: Calendar
+    ) -> Bool {
+        let lhsStart = lhs.startDate.map { calendar.startOfDay(for: $0) } ?? .distantPast
+        let rhsStart = rhs.startDate.map { calendar.startOfDay(for: $0) } ?? .distantPast
+        if startFirst && lhsStart != rhsStart { return lhsStart < rhsStart }
+        if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt }
+        if !startFirst && lhsStart != rhsStart { return lhsStart < rhsStart }
+        return lhs.id.uuidString.lowercased() < rhs.id.uuidString.lowercased()
+    }
+
+    /// v2 的 end 是固定系列截止日；旧版 end 等于/早于 start 或缺失表示无限。
+    private static func seriesCutoff(_ task: TodoTask, calendar: Calendar) -> Date? {
+        guard let rawEnd = task.endDate else { return nil }
+        let end = calendar.startOfDay(for: rawEnd)
+        if task.scheduleVersion >= 2 { return end }
+        guard let start = task.startDate else { return end }
+        return end > calendar.startOfDay(for: start) ? end : nil
+    }
+
+    private static func occurrenceWindowEnd(
+        start: Date,
+        periodDays: Int,
+        cutoff: Date?,
+        calendar: Calendar
+    ) -> Date {
+        let natural = calendar.date(
+            byAdding: .day,
+            value: periodDays - 1,
+            to: start
+        ) ?? start
+        guard let cutoff, cutoff < natural else { return natural }
+        return max(cutoff, start)
+    }
+
+    /// 从 start 起、严格晚于 day 的第一个对齐日期，保持原系列的 1/7 天相位。
+    private static func nextOccurrenceAfter(
+        start: Date,
+        periodDays: Int,
+        day: Date,
+        calendar: Calendar
+    ) -> Date {
+        guard day > start else { return start }
+        let passed = (calendar.dateComponents([.day], from: start, to: day).day ?? 0)
+            / periodDays
+        return calendar.date(
+            byAdding: .day,
+            value: (passed + 1) * periodDays,
+            to: start
+        ) ?? start
+    }
+
+    private static func hasTombstoneBarrier(
+        seriesID: UUID,
+        latestStart: Date,
+        currentStart: Date,
+        periodDays: Int,
+        deletedTaskIDs: Set<UUID>,
+        calendar: Calendar
+    ) -> Bool {
+        guard !deletedTaskIDs.isEmpty, currentStart > latestStart else { return false }
+        var cursor = calendar.date(
+            byAdding: .day,
+            value: periodDays,
+            to: latestStart
+        ) ?? latestStart
+        while cursor <= currentStart {
+            if deletedTaskIDs.contains(occurrenceID(seriesID: seriesID, startDate: cursor)) {
+                return true
+            }
+            guard let next = calendar.date(byAdding: .day, value: periodDays, to: cursor),
+                  next > cursor else { return false }
+            cursor = next
+        }
+        return false
+    }
+
+    private static func pass(
+        _ task: TodoTask,
+        expiration: Date,
+        tasksByID: inout [UUID: TodoTask]
+    ) {
+        var updated = task
+        updated.status = .pass
+        updated.completedAt = expiration
+        updated.updatedAt = max(task.updatedAt, expiration)
+        tasksByID[updated.id] = updated
     }
 
     /// 与旧周期任务、Android 端共用的确定性 occurrence 标识。

@@ -68,7 +68,8 @@ public final class TodayStore: ObservableObject {
         endDate: Date? = nil,
         reminderTime: TaskReminderTime? = nil,
         reminderDate: Date? = nil,
-        recurrence: TaskRecurrence = .once
+        recurrence: TaskRecurrence = .once,
+        alarmEnabled: Bool = false
     ) -> Bool {
         addTask(
             title: title,
@@ -77,7 +78,8 @@ public final class TodayStore: ObservableObject {
             endDate: endDate,
             reminderTime: reminderTime,
             reminderDate: reminderDate,
-            recurrence: recurrence
+            recurrence: recurrence,
+            alarmEnabled: alarmEnabled
         ) != nil
     }
 
@@ -90,21 +92,24 @@ public final class TodayStore: ObservableObject {
         endDate: Date? = nil,
         reminderTime: TaskReminderTime? = nil,
         reminderDate: Date? = nil,
-        recurrence: TaskRecurrence = .once
+        recurrence: TaskRecurrence = .once,
+        alarmEnabled: Bool = false
     ) -> TodoTask? {
         var created: TodoTask?
         let didAdd = perform {
             let date = now()
+            // 新建任务必须带开始日期；未显式指定时默认今天，旧的无日期任务仍可读取。
             let task = try TodoTask(
                 title: title,
                 categoryID: resolvedCategory(categoryID),
-                startDate: startDate,
+                startDate: startDate ?? Calendar.current.startOfDay(for: date),
                 endDate: endDate,
                 sortIndex: nextSortIndex(),
                 createdAt: date,
                 reminderTime: reminderTime,
                 reminderDate: reminderDate,
-                recurrence: recurrence
+                recurrence: recurrence,
+                alarmEnabled: alarmEnabled
             )
             try repository.save(task)
             created = task
@@ -124,7 +129,8 @@ public final class TodayStore: ObservableObject {
         endDate: Date?,
         reminderTime: TaskReminderTime?,
         reminderDate: Date? = nil,
-        recurrence: TaskRecurrence = .once
+        recurrence: TaskRecurrence = .once,
+        alarmEnabled: Bool = false
     ) {
         guard task(id: id)?.status == .pending else { return }
         if perform({
@@ -132,6 +138,7 @@ public final class TodayStore: ObservableObject {
             let effectiveReminderDate = reminderTime == nil
                 ? nil
                 : (reminderDate ?? existing.reminderDate)
+            let normalizedEndDate = existing.normalizedEditEndDate(endDate)
             let replacement = try TodoTask(
                 id: existing.id,
                 seriesID: existing.seriesID,
@@ -139,14 +146,16 @@ public final class TodayStore: ObservableObject {
                 categoryID: resolvedCategory(categoryID),
                 status: existing.status,
                 startDate: startDate,
-                endDate: endDate,
+                endDate: normalizedEndDate,
                 sortIndex: existing.sortIndex,
                 createdAt: existing.createdAt,
                 updatedAt: now(),
                 reminderTime: reminderTime,
                 reminderDate: effectiveReminderDate,
                 completedAt: existing.completedAt,
-                recurrence: recurrence
+                recurrence: recurrence,
+                alarmEnabled: alarmEnabled,
+                scheduleVersion: startDate == nil ? 1 : max(existing.scheduleVersion, 2)
             )
             try repository.save(replacement)
             reload()

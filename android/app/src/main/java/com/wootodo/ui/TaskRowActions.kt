@@ -61,4 +61,7 @@ internal fun Task.toRestoreDraft(): TaskDraft = TaskDraft(
     reminderTime = reminderTime,
     sortOrder = sortOrder,
     recurrence = recurrence,
+    scheduleVersion = scheduleVersion,
+    repeatEveryDays = repeatEveryDays,
+    alarmEnabled = alarmEnabled,
 )

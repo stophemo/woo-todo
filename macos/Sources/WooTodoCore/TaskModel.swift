@@ -161,17 +161,29 @@ public enum TaskStatus: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// 任务重复规则。当前只支持每天生成一条新任务。
+/// 任务重复规则。daily/weekly 分别按 1/7 天生成下一期。
 public enum TaskRecurrence: String, Codable, CaseIterable, Sendable {
     case once
     case daily
+    case weekly
 
     public var displayName: String {
         switch self {
         case .once: "不重复"
         case .daily: "每天"
+        case .weekly: "每周"
         }
     }
+
+    /// 周期天数；不重复任务没有生成周期，按 1 天处理。
+    public var periodDays: Int {
+        switch self {
+        case .once, .daily: 1
+        case .weekly: 7
+        }
+    }
+
+    public var isRepeating: Bool { self != .once }
 }
 
 public enum TaskValidationError: LocalizedError, Equatable {
@@ -184,6 +196,7 @@ public enum TaskValidationError: LocalizedError, Equatable {
     case invalidReminderDate
     case invalidState
     case invalidRecurrence
+    case invalidAlarm
 
     public var errorDescription: String? {
         switch self {
@@ -196,7 +209,8 @@ public enum TaskValidationError: LocalizedError, Equatable {
         case .invalidReminderTime: "提醒时间必须是 00:00 到 23:59，且需要任务日期或提醒日期"
         case .invalidReminderDate: "提醒日期必须是有效日期，且必须同时设置提醒时间"
         case .invalidState: "任务状态与结算时间组合无效"
-        case .invalidRecurrence: "每天重复的任务必须设置任务日期"
+        case .invalidRecurrence: "重复任务必须设置任务日期，周期只能是每天或每周"
+        case .invalidAlarm: "只有设置了提醒时间才能开启系统闹钟"
         }
     }
 }
@@ -244,7 +258,8 @@ public struct TrashedTask: Identifiable, Equatable, Sendable {
     }
 }
 
-/// 一条任务。任务日期为空表示“未安排”；有任务日期时可额外设置结束日期，只有单日任务可省略结束日期。
+/// 一条任务。任务日期为空表示“未安排”；有任务日期时可额外设置结束日期，
+/// 结束日期为空表示没有截止（无限）。重复任务每一期的 start 是该期日期，end 是固定的系列截止。
 public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public let seriesID: UUID
@@ -261,6 +276,12 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
     public var reminderDate: Date?
     public var completedAt: Date?
     public var recurrence: TaskRecurrence
+    /// 重复周期天数：每天为 1，每周为 7。
+    public var repeatEveryDays: Int
+    /// Android 系统闹钟；macOS 只使用本地通知，但会原样同步该字段。
+    public var alarmEnabled: Bool
+    /// 共享 wire 协议版本；旧任务为 1，新规则任务为 2。
+    public var scheduleVersion: Int
 
     public init(
         id: UUID = UUID(),
@@ -276,7 +297,10 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         reminderTime: TaskReminderTime? = nil,
         reminderDate: Date? = nil,
         completedAt: Date? = nil,
-        recurrence: TaskRecurrence = .once
+        recurrence: TaskRecurrence = .once,
+        repeatEveryDays: Int? = nil,
+        alarmEnabled: Bool = false,
+        scheduleVersion: Int? = nil
     ) throws {
         let normalizedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedTitle.isEmpty else { throw TaskValidationError.emptyTitle }
@@ -291,8 +315,28 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         }
         let calendar = Self.protocolCalendar
         let normalizedStart = startDate.map { calendar.startOfDay(for: $0) }
-        let normalizedEnd = endDate.map { calendar.startOfDay(for: $0) } ?? normalizedStart
+        var normalizedEnd = endDate.map { calendar.startOfDay(for: $0) }
         let normalizedReminderDate = reminderDate.map { calendar.startOfDay(for: $0) }
+        // 无开始日期的任务只能是旧语义 v1；v2 必须带开始日期。
+        let resolvedScheduleVersion = scheduleVersion ?? (normalizedStart == nil ? 1 : 2)
+        guard (1...2).contains(resolvedScheduleVersion) else {
+            throw TaskValidationError.invalidRecurrence
+        }
+        if resolvedScheduleVersion == 2, normalizedStart == nil {
+            throw TaskValidationError.invalidDates
+        }
+        let resolvedRepeatDays = repeatEveryDays ?? recurrence.periodDays
+        guard resolvedRepeatDays == recurrence.periodDays else {
+            throw TaskValidationError.invalidRecurrence
+        }
+        // 旧协议中 daily 的 end 与 start 相同或为空都表示没有系列截止。
+        if resolvedScheduleVersion == 1,
+           recurrence.isRepeating,
+           let start = normalizedStart,
+           let end = normalizedEnd,
+           calendar.isDate(start, inSameDayAs: end) {
+            normalizedEnd = nil
+        }
         if let start = normalizedStart, let end = normalizedEnd, start > end {
             throw TaskValidationError.invalidDates
         }
@@ -302,8 +346,11 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         if reminderTime != nil, normalizedStart == nil, normalizedReminderDate == nil {
             throw TaskValidationError.invalidReminderTime
         }
-        if recurrence == .daily, normalizedStart == nil {
+        if recurrence.isRepeating, normalizedStart == nil {
             throw TaskValidationError.invalidRecurrence
+        }
+        if alarmEnabled, reminderTime == nil {
+            throw TaskValidationError.invalidAlarm
         }
         if status == .pending {
             guard completedAt == nil else { throw TaskValidationError.invalidState }
@@ -327,6 +374,23 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         self.reminderDate = self.reminderTime == nil ? nil : normalizedReminderDate
         self.completedAt = completedAt
         self.recurrence = recurrence
+        self.repeatEveryDays = resolvedRepeatDays
+        self.alarmEnabled = alarmEnabled
+        self.scheduleVersion = resolvedScheduleVersion
+    }
+
+    /// 编辑时保留旧 v1 重复任务的兼容语义：截止日等于原开始日表示“无系列截止”。
+    /// 一次性任务的同日截止仍是旧单日任务，v2 的同日截止是显式单日截止，都不放宽。
+    public func normalizedEditEndDate(_ endDate: Date?) -> Date? {
+        guard scheduleVersion < 2,
+              recurrence.isRepeating,
+              let start = startDate,
+              let end = endDate,
+              Self.protocolCalendar.isDate(start, inSameDayAs: end)
+        else {
+            return endDate
+        }
+        return nil
     }
 
     public static func displayOrder(_ lhs: TodoTask, _ rhs: TodoTask) -> Bool {

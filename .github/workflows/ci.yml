@@ -76,8 +76,12 @@ jobs:
 
   macos:
     name: macOS 原生测试
-    runs-on: macos-15
+    # 使用官方标准 arm64 Runner；macos-15 近期频繁出现零步骤容量失败。
+    runs-on: macos-26
     timeout-minutes: 20
+    env:
+      # 固定最低支持系统为 macOS 15，避免在新 SDK 上漂移到更高版本。
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -104,6 +108,15 @@ jobs:
             "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate" \
             2>/dev/null | grep -F 'org.sparkle-project.Sparkle.Autoupdate'
           codesign --verify --deep --strict --verbose=2 "$APP"
+          BINARY="$APP/Contents/MacOS/woo-todo-mac"
+          test "$(lipo -archs "$BINARY")" = "arm64"
+          BUILD_INFO="$(vtool -show-build "$BINARY")"
+          test "$(printf '%s\n' "$BUILD_INFO" | awk '$1 == "platform" { print $2; exit }')" = "MACOS"
+          MINOS="$(printf '%s\n' "$BUILD_INFO" | awk '$1 == "minos" { print $2; exit }')"
+          # vtool 可能输出 15.0 或 15.0.0，补足三段后再比较。
+          test -n "$MINOS"
+          test "$(printf '%s\n' "$MINOS" | awk -F. '{ printf "%d.%d.%d", $1, $2, $3 }')" = "15.0.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")" = "15.0"
           VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos/Resources/Info.plist)"
           DMG="macos/dist/Woo Todo-$VERSION-macos.dmg"
           test -f "$DMG"

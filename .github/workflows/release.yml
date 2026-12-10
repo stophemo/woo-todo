@@ -118,9 +118,12 @@ jobs:
   macos:
     name: 构建 macOS Apple Silicon DMG
     needs: validate-tag
-    runs-on: macos-15
+    # 使用官方标准 arm64 Runner；macos-15 近期频繁出现零步骤容量失败。
+    runs-on: macos-26
     timeout-minutes: 30
     env:
+      # 固定最低支持系统为 macOS 15，避免在新 SDK 上漂移到更高版本。
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
       SPARKLE_ED25519_PRIVATE_KEY: ${{ secrets.SPARKLE_ED25519_PRIVATE_KEY }}
       MACOS_DEVELOPER_ID_CERTIFICATE_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_BASE64 }}
       MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD }}
@@ -178,7 +181,15 @@ jobs:
           DMG="macos/dist/Woo Todo-$VERSION-macos.dmg"
           test -d "$APP"
           test -f "$DMG"
-          test "$(lipo -archs "$APP/Contents/MacOS/woo-todo-mac")" = "arm64"
+          BINARY="$APP/Contents/MacOS/woo-todo-mac"
+          test "$(lipo -archs "$BINARY")" = "arm64"
+          BUILD_INFO="$(vtool -show-build "$BINARY")"
+          test "$(printf '%s\n' "$BUILD_INFO" | awk '$1 == "platform" { print $2; exit }')" = "MACOS"
+          MINOS="$(printf '%s\n' "$BUILD_INFO" | awk '$1 == "minos" { print $2; exit }')"
+          # vtool 可能输出 15.0 或 15.0.0，补足三段后再比较。
+          test -n "$MINOS"
+          test "$(printf '%s\n' "$MINOS" | awk -F. '{ printf "%d.%d.%d", $1, $2, $3 }')" = "15.0.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")" = "15.0"
           otool -l "$APP/Contents/MacOS/woo-todo-mac" | \
             awk '$1 == "cmd" && $2 == "LC_RPATH" { reading = 1; next } reading && $1 == "path" { print $2; reading = 0 }' | \
             grep -Fx '@executable_path/../Frameworks'

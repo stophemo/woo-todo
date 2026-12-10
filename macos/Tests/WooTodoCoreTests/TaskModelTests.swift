@@ -271,6 +271,33 @@ struct TaskModelTests {
         #expect(normalized.contains(where: { $0.id == TaskCategory.inboxID }))
     }
 
+    @Test("v3 重复规则拒绝非规范文本而不静默修正")
+    func patternRuleIsValidatedWithoutTrimming() throws {
+        let start = date("2026-07-20")
+        for raw in [" CN_WORKDAY", "CN_WORKDAY ", "D:1\n", "\tD:1", ""] {
+            #expect(throws: TaskValidationError.invalidRepeatRule) {
+                try TodoTask(
+                    title: "规则带空白",
+                    categoryID: "main",
+                    startDate: start,
+                    recurrence: .daily,
+                    scheduleVersion: 3,
+                    repeatRule: raw
+                )
+            }
+        }
+
+        let task = try TodoTask(
+            title: "规范规则",
+            categoryID: "main",
+            startDate: start,
+            recurrence: .daily,
+            scheduleVersion: 3,
+            repeatRule: "W:2:13"
+        )
+        #expect(task.repeatRule == "W:2:13")
+    }
+
     @Test("待办任务排在已结算任务前")
     func displayOrderPutsPendingFirst() throws {
         let pending = try TodoTask(title: "待办", categoryID: "main")

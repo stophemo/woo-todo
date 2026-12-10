@@ -31,9 +31,51 @@ struct SQLiteTaskRepositoryTests {
             try repository.restoreTrash(id: task.id, at: now)
         )
         let restored = try #require(
-            try repository.fetchAll().first { $0.id == restoredID }
+            repository.fetchAll().first { $0.id == restoredID }
         )
         #expect(restored.recurrence == .daily)
+    }
+
+
+    @Test("v3 规则和提醒模式可持久化、进垃圾桶并恢复")
+    func patternAndReminderModeRoundTrip() throws {
+        let repository = try SQLiteTaskRepository(path: ":memory:")
+        let now = date("2026-01-31T12:00:00+08:00")
+        let task = try TodoTask(
+            title: "月末规则",
+            categoryID: TaskCategory.inboxID,
+            startDate: date("2026-01-31"),
+            endDate: nil,
+            createdAt: now,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: date("2026-01-29"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31",
+            reminderMode: "both"
+        )
+
+        try repository.save(task)
+        let stored = try #require(try repository.fetchAll().first)
+        #expect(stored.scheduleVersion == 3)
+        #expect(stored.repeatRule == "M:1:31")
+        #expect(stored.reminderMode == "both")
+        #expect(stored.repeatEveryDays == 1)
+        #expect(stored.alarmEnabled == false)
+
+        try repository.delete(id: task.id)
+        let trashed = try #require(try repository.fetchTrash().first?.task)
+        #expect(trashed.repeatRule == "M:1:31")
+        #expect(trashed.reminderMode == "both")
+
+        let restoredOptional = try repository.restoreTrash(id: task.id, at: now)
+        let restoredID = try #require(restoredOptional)
+        let allRestored = try repository.fetchAll()
+        let restored = try #require(allRestored.first { $0.id == restoredID })
+        #expect(restored.repeatRule == "M:1:31")
+        #expect(restored.reminderMode == "both")
+        #expect(restored.scheduleVersion == 3)
     }
 
     @Test("可以保存、更新和读取，已结算任务不可改写")

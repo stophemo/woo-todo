@@ -117,31 +117,91 @@ enum class TaskStatus(val rawValue: String) {
  * 日程协议版本与重复间隔约束。
  *
  * scheduleVersion = 2 表示新日程语义：开始日期必填，endDate 为系列截止日
- * （重复任务）或空（无限持续）。旧数据保持 null，按旧版规则读取和回写。
+ * （重复任务）或空（无限持续）。
+ * scheduleVersion = 3 在 v2 的 day + 开始日期基础上增加 repeatRule 与
+ * reminderMode，重复间隔固定为 1 天，并禁用旧 alarmEnabled 开关。
+ * 旧数据保持 null，按旧版规则读取和回写；任何 v3 数据都不能降级成 v2。
  */
 object TaskScheduleRules {
     const val VERSION = 2
+    const val ADVANCED_VERSION = 3
     const val DEFAULT_REPEAT_EVERY_DAYS = 1
     val REPEAT_INTERVAL_OPTIONS = setOf(1, 7)
+    val REMINDER_MODES = setOf("silent", "sound", "vibrate", "both")
 
-    fun isNewSchedule(version: Int?): Boolean = version == VERSION
+    fun isNewSchedule(version: Int?): Boolean = version == VERSION || version == ADVANCED_VERSION
 
-    /** 校验并归一化重复间隔；一次性任务只能是 1 天。 */
-    fun normalizeRepeatEveryDays(recurrence: TaskRecurrence, value: Int?): Int {
+    fun isAdvancedSchedule(version: Int?): Boolean = version == ADVANCED_VERSION
+
+    /** 校验并归一化重复间隔；一次性任务只能是 1 天，v3 固定为 1 天。 */
+    fun normalizeRepeatEveryDays(
+        recurrence: TaskRecurrence,
+        value: Int?,
+        scheduleVersion: Int? = null,
+    ): Int {
         val normalized = value ?: DEFAULT_REPEAT_EVERY_DAYS
         require(normalized in REPEAT_INTERVAL_OPTIONS) { "重复间隔只能是 1 或 7 天" }
         require(recurrence == TaskRecurrence.DAILY || normalized == DEFAULT_REPEAT_EVERY_DAYS) {
             "一次性任务不能设置多天重复间隔"
         }
+        require(!isAdvancedSchedule(scheduleVersion) || normalized == DEFAULT_REPEAT_EVERY_DAYS) {
+            "v3 日程的重复间隔固定为 1 天"
+        }
         return normalized
     }
 
-    fun validate(scheduleVersion: Int?, repeatEveryDays: Int, alarmEnabled: Boolean, reminderTime: LocalTime?) {
-        require(scheduleVersion == null || scheduleVersion == VERSION) {
+    fun validate(
+        scheduleVersion: Int?,
+        repeatEveryDays: Int,
+        alarmEnabled: Boolean,
+        reminderTime: LocalTime?,
+        recurrence: TaskRecurrence,
+        repeatRule: String? = null,
+        reminderMode: String? = null,
+    ) = validateAdvancedFields(
+        scheduleVersion = scheduleVersion,
+        repeatEveryDays = repeatEveryDays,
+        alarmEnabled = alarmEnabled,
+        reminderTime = reminderTime,
+        isRepeat = recurrence == TaskRecurrence.DAILY,
+        repeatRule = repeatRule,
+        reminderMode = reminderMode,
+    )
+
+    /** 与 wire 模型共用的 v3 字段校验；isRepeat 对应任务是否重复。 */
+    fun validateAdvancedFields(
+        scheduleVersion: Int?,
+        repeatEveryDays: Int,
+        alarmEnabled: Boolean,
+        reminderTime: LocalTime?,
+        isRepeat: Boolean,
+        repeatRule: String? = null,
+        reminderMode: String? = null,
+    ) {
+        require(
+            scheduleVersion == null ||
+                scheduleVersion == VERSION ||
+                scheduleVersion == ADVANCED_VERSION,
+        ) {
             "不支持的任务日程版本"
         }
         require(repeatEveryDays in REPEAT_INTERVAL_OPTIONS) { "重复间隔只能是 1 或 7 天" }
         require(!alarmEnabled || reminderTime != null) { "开启提醒时必须设置提醒时间" }
+        require(reminderMode == null || reminderTime != null) { "提醒方式必须同时设置提醒时间" }
+        require(reminderMode == null || reminderMode in REMINDER_MODES) { "不支持的提醒方式" }
+        if (isAdvancedSchedule(scheduleVersion)) {
+            require(repeatEveryDays == DEFAULT_REPEAT_EVERY_DAYS) { "v3 日程的重复间隔固定为 1 天" }
+            require(!alarmEnabled) { "v3 日程不能使用旧版提醒开关" }
+            if (isRepeat) {
+                require(repeatRule != null) { "v3 重复任务必须设置重复规则" }
+                require(SchedulePattern.parse(repeatRule) != null) { "重复规则格式无效" }
+            } else {
+                require(repeatRule == null) { "一次性任务不能设置重复规则" }
+            }
+        } else {
+            require(repeatRule == null) { "只有 v3 日程可以设置重复规则" }
+            require(reminderMode == null) { "只有 v3 日程可以设置提醒方式" }
+        }
     }
 }
 
@@ -163,6 +223,8 @@ data class Task(
     val scheduleVersion: Int? = null,
     val repeatEveryDays: Int = TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
     val alarmEnabled: Boolean = false,
+    val repeatRule: String? = null,
+    val reminderMode: String? = null,
 )
 
 /** 本机恢复快照；任务已通过同步删除记录从其他设备移除。 */
@@ -183,4 +245,6 @@ data class TaskDraft(
     val scheduleVersion: Int? = null,
     val repeatEveryDays: Int = TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
     val alarmEnabled: Boolean = false,
+    val repeatRule: String? = null,
+    val reminderMode: String? = null,
 )

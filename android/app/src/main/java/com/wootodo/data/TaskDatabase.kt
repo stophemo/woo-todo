@@ -89,6 +89,12 @@ class TaskDatabase(
                 "INTEGER NOT NULL DEFAULT 0",
             )
         }
+        if (oldVersion < 17) {
+            addColumnIfMissing(database, "tasks", "repeat_rule", "TEXT")
+            addColumnIfMissing(database, "tasks", "reminder_mode", "TEXT")
+            addColumnIfMissing(database, SQLiteTrashTable.TABLE, "repeat_rule", "TEXT")
+            addColumnIfMissing(database, SQLiteTrashTable.TABLE, "reminder_mode", "TEXT")
+        }
         if (oldVersion < 11) {
             removeUnusedLegacyCategories(database)
         }
@@ -176,7 +182,9 @@ class TaskDatabase(
                 deadline_date TEXT,
                 schedule_version INTEGER,
                 repeat_every_days INTEGER NOT NULL DEFAULT 1,
-                alarm_enabled INTEGER NOT NULL DEFAULT 0
+                alarm_enabled INTEGER NOT NULL DEFAULT 0,
+                repeat_rule TEXT,
+                reminder_mode TEXT
             )
             """.trimIndent(),
         )
@@ -216,6 +224,8 @@ class TaskDatabase(
                 schedule_version INTEGER,
                 repeat_every_days INTEGER NOT NULL DEFAULT 1,
                 alarm_enabled INTEGER NOT NULL DEFAULT 0,
+                repeat_rule TEXT,
+                reminder_mode TEXT,
                 deleted_at INTEGER NOT NULL
             )
             """.trimIndent(),
@@ -564,6 +574,6 @@ class TaskDatabase(
 
     private companion object {
         const val DATABASE_NAME = "woo-todo.db"
-        const val DATABASE_VERSION = 16
+        const val DATABASE_VERSION = 17
     }
 }

@@ -9,6 +9,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TaskReminderPolicyTest {
@@ -137,6 +138,29 @@ class TaskReminderPolicyTest {
                 zone,
             ),
         )
+    }
+
+    @Test
+    fun `v3 省略提醒方式时仍按普通通知投递`() {
+        val task = task(reminderTime = LocalTime.of(19, 0)).copy(
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+            repeatRule = "D:1",
+            reminderMode = null,
+        )
+        val trigger = Instant.parse("2026-07-21T11:00:00Z")
+
+        assertEquals(trigger, TaskReminderPolicy.triggerAt(task, zone))
+        assertTrue(
+            TaskReminderPolicy.isDeliverable(
+                task = task,
+                expectedTriggerMillis = trigger.toEpochMilli(),
+                now = trigger,
+                zoneId = zone,
+            ),
+        )
+        assertNull(TaskReminderPolicy.triggerAt(task.copy(reminderTime = null), zone))
     }
 
     @Test

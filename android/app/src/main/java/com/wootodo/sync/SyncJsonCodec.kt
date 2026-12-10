@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
 
 class ProtocolJsonException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -582,12 +583,14 @@ object SyncJsonCodec {
             .apply { task.reminderDate?.let { put("reminderDate", it) } }
             .apply {
                 // v1 数据保持原样，避免新字段让老客户端误判或被改写。
-                if (task.scheduleVersion == TaskScheduleRules.VERSION) {
+                if (TaskScheduleRules.isNewSchedule(task.scheduleVersion)) {
                     put("scheduleVersion", task.scheduleVersion)
                     if (task.repeatEveryDays != TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS) {
                         put("repeatEveryDays", task.repeatEveryDays)
                     }
                     if (task.alarmEnabled) put("alarmEnabled", true)
+                    task.repeatRule?.let { put("repeatRule", it) }
+                    task.reminderMode?.let { put("reminderMode", it) }
                 }
             }
     }
@@ -602,6 +605,7 @@ object SyncJsonCodec {
             setOf(
                 "reminderTime", "reminderDate", "deadlineDate",
                 "scheduleVersion", "repeatEveryDays", "alarmEnabled",
+                "repeatRule", "reminderMode",
             ),
         )
         return TaskInstancePayload(
@@ -627,6 +631,8 @@ object SyncJsonCodec {
             repeatEveryDays = value.nullableNonNegativeInt("repeatEveryDays")
                 ?: TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
             alarmEnabled = value.optionalBoolean("alarmEnabled"),
+            repeatRule = value.nullableString("repeatRule"),
+            reminderMode = value.nullableString("reminderMode"),
         ).also(::validateTask)
     }
 
@@ -799,12 +805,24 @@ object SyncJsonCodec {
                 WireTimeType.SOMEDAY -> error("闲时任务不能携带周期起点")
             }
         }
-        require(task.scheduleVersion == null || task.scheduleVersion == TaskScheduleRules.VERSION) {
+        require(task.scheduleVersion == null ||
+            task.scheduleVersion == TaskScheduleRules.VERSION ||
+            task.scheduleVersion == TaskScheduleRules.ADVANCED_VERSION
+        ) {
             "不支持的日程版本：${task.scheduleVersion}"
         }
         if (task.scheduleVersion == TaskScheduleRules.VERSION) {
             require(task.timeType == WireTimeType.DAY) { "v2 仅支持 day 时间范围" }
             require(task.periodStart != null) { "v2 任务必须设置开始日期" }
+            task.deadlineDate?.let { deadline ->
+                require(!LocalDate.parse(deadline).isBefore(LocalDate.parse(task.periodStart))) {
+                    "结束日期不能早于开始日期"
+                }
+            }
+        }
+        if (task.scheduleVersion == TaskScheduleRules.ADVANCED_VERSION) {
+            require(task.timeType == WireTimeType.DAY) { "v3 仅支持 day 时间范围" }
+            require(task.periodStart != null) { "v3 任务必须设置开始日期" }
             task.deadlineDate?.let { deadline ->
                 require(!LocalDate.parse(deadline).isBefore(LocalDate.parse(task.periodStart))) {
                     "结束日期不能早于开始日期"
@@ -822,6 +840,15 @@ object SyncJsonCodec {
         if (task.alarmEnabled) {
             require(task.reminderTime != null) { "启用提醒开关时必须设置提醒时间" }
         }
+        TaskScheduleRules.validateAdvancedFields(
+            scheduleVersion = task.scheduleVersion,
+            repeatEveryDays = task.repeatEveryDays,
+            alarmEnabled = task.alarmEnabled,
+            reminderTime = task.reminderTime?.let(LocalTime::parse),
+            isRepeat = task.recurrence == WireRecurrence.REPEAT,
+            repeatRule = task.repeatRule,
+            reminderMode = task.reminderMode,
+        )
         if (task.state == WireTaskState.PENDING) require(task.settledAt == null)
         else require(task.settledAt != null)
     }

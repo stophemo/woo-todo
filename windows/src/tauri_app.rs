@@ -70,6 +70,7 @@ struct ShortcutView {
 #[serde(rename_all = "camelCase")]
 struct TaskView {
     id: String,
+    series_id: String,
     title: String,
     time_type: TimeType,
     period_start: Option<NaiveDate>,
@@ -78,6 +79,8 @@ struct TaskView {
     recurrence: Recurrence,
     schedule_version: Option<u8>,
     repeat_every_days: u8,
+    repeat_rule: Option<String>,
+    reminder_mode: Option<String>,
     alarm_enabled: bool,
     reminder_time: Option<String>,
     reminder_date: Option<NaiveDate>,
@@ -90,6 +93,7 @@ impl From<TodoTask> for TaskView {
         let rendered_period = period_label(&task);
         Self {
             id: task.id,
+            series_id: task.series_id,
             title: task.title,
             time_type: task.time_type,
             period_start: task.period_start,
@@ -98,6 +102,8 @@ impl From<TodoTask> for TaskView {
             recurrence: task.recurrence,
             schedule_version: task.schedule_version,
             repeat_every_days: task.repeat_every_days,
+            repeat_rule: task.repeat_rule,
+            reminder_mode: task.reminder_mode.map(|mode| mode.wire_value().to_owned()),
             alarm_enabled: task.alarm_enabled,
             reminder_time: task.reminder_time.map(ReminderTime::wire_value),
             reminder_date: task.reminder_date,
@@ -273,6 +279,13 @@ fn update_task(
         let existing = repository
             .find(&input.id)
             .map_err(|error| error.to_string())?;
+        // v3 的规则与提醒组合目前没有 Windows 编辑器；必须在命令层显式
+        // 拒绝，不能用缺省字段把它覆盖成 v2 或静默丢失 repeatRule。
+        if existing.as_ref().is_some_and(|task| task.is_schedule_v3()) {
+            return Err(
+                "Windows 暂不支持编辑 v3 重复任务，任务未被修改；请在其他设备编辑".to_owned(),
+            );
+        }
         // v2 只允许 day。从 v2 每日任务切换到周/月/闲时时必须真正清掉
         // 版本与间隔；不能用“缺省字段回退旧值”把 v2 带到非 day 任务上。
         let schedule_version = if input.task.time_type == TimeType::Day {

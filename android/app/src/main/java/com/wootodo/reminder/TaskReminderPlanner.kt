@@ -3,6 +3,7 @@ package com.wootodo.reminder
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskDateRules
 import com.wootodo.domain.TaskRecurrence
+import com.wootodo.domain.TaskScheduleRules
 import com.wootodo.domain.TaskStatus
 import java.time.Instant
 import java.time.ZoneId
@@ -12,6 +13,11 @@ internal data class TaskReminderAlarm(
     val triggerAt: Instant,
     /** true 时使用 setAlarmClock 和闹钟铃声 channel；权限缺失时降级为普通提醒。 */
     val useAlarmClock: Boolean = false,
+    /**
+     * true 时使用 setExactAndAllowWhileIdle，不显示系统闹钟图标。
+     * 只用于 v3 显式提醒方式；权限缺失时由调度器降级为普通闹钟。
+     */
+    val useExactAlarm: Boolean = false,
 ) {
     val triggerMillis: Long get() = triggerAt.toEpochMilli()
 }
@@ -39,6 +45,20 @@ internal object TaskReminderPlanner {
         val actualIds = tasks
             .filterNot { it.id.lowercase() in deletedIds }
             .mapTo(mutableSetOf()) { it.id }
+        // v3 相位按同 series 分组计算，避免每个任务都全量扫描。
+        val seriesTasks = tasks.groupBy { it.seriesId.lowercase() }
+        fun planAlarm(task: Task, trigger: Instant): TaskReminderAlarm {
+            val useAlarmClock = task.alarmEnabled && exactAlarmAllowed
+            return TaskReminderAlarm(
+                taskId = task.id,
+                triggerAt = trigger,
+                useAlarmClock = useAlarmClock,
+                useExactAlarm = !useAlarmClock &&
+                    exactAlarmAllowed &&
+                    task.scheduleVersion == TaskScheduleRules.ADVANCED_VERSION &&
+                    task.reminderMode != null,
+            )
+        }
         val alarms = linkedMapOf<String, TaskReminderAlarm>()
         // 同一 series 同一天只保留一条提醒。真实实例优先，并选 updatedAt
         // 最新的一条；投影随后加入时会被这个键挡住。
@@ -55,6 +75,14 @@ internal object TaskReminderPlanner {
             if (task.status != TaskStatus.PENDING || task.id.lowercase() in deletedIds) {
                 return@forEach
             }
+            if (!TaskReminderSeriesPhase.isOccurrence(
+                    task = task,
+                    sameSeriesTasks = seriesTasks[task.seriesId.lowercase()].orEmpty(),
+                    deletedTaskIds = deletedIds,
+                )
+            ) {
+                return@forEach
+            }
             val key = seriesFireKey(task) ?: return@forEach
             val existingId = preferredActualId[key]
             val existing = existingId?.let { id -> tasks.firstOrNull { it.id == id } }
@@ -68,6 +96,16 @@ internal object TaskReminderPlanner {
         tasks.forEach { task ->
             if (task.id.lowercase() in deletedIds) return@forEach
             if (task.status == TaskStatus.PENDING) {
+                // v3 的非发生日锚点只是相位种子：既不能排真实提醒，也不能让
+                // 未知年份的工作日规则猜测投递。
+                if (!TaskReminderSeriesPhase.isOccurrence(
+                        task = task,
+                        sameSeriesTasks = seriesTasks[task.seriesId.lowercase()].orEmpty(),
+                        deletedTaskIds = deletedIds,
+                    )
+                ) {
+                    return@forEach
+                }
                 val key = seriesFireKey(task)
                 if (key != null && preferredActualId[key] != task.id) return@forEach
                 TaskReminderPolicy.triggerAt(task, zoneId)?.let { trigger ->
@@ -76,7 +114,7 @@ internal object TaskReminderPlanner {
                     }
                     alarms.putIfAbsent(
                         task.id,
-                        TaskReminderAlarm(task.id, trigger, task.alarmEnabled && exactAlarmAllowed),
+                        planAlarm(task, trigger),
                     )
                 }
             }
@@ -91,15 +129,61 @@ internal object TaskReminderPlanner {
                 }
                 alarms.putIfAbsent(
                     projected.task.id,
-                    TaskReminderAlarm(
-                        projected.task.id,
-                        trigger,
-                        projected.task.alarmEnabled && exactAlarmAllowed,
-                    ),
+                    planAlarm(projected.task, trigger),
                 )
             }
         }
         return alarms.values.toList()
+    }
+
+    /**
+     * BOOT_COMPLETED 后为重启前已排、尚未消费且仍在迟到窗口内的 generation 补排。
+     *
+     * 只处理 [reconcile] 保留到 `scheduledTriggers` 的过去条目：它们由用户确认过
+     * 的旧 generation，重启丢失后才能补投一次；常规刷新不会调用本方法，避免重复
+     * 唤醒。同一目标任务即使对应多条旧记录也只补一条，接收端再用 generation
+     * 校验和 consume 保证最多投递一次。
+     */
+    fun missedGenerations(
+        tasks: List<Task>,
+        storedTriggers: Map<String, Long>,
+        now: Instant,
+        zoneId: ZoneId = TaskDateRules.zoneId,
+        lateGraceMillis: Long = TaskReminderPolicy.LATE_DELIVERY_GRACE_MILLIS,
+        deletedTaskIds: Set<String> = emptySet(),
+    ): List<TaskReminderAlarm> {
+        if (storedTriggers.isEmpty()) return emptyList()
+        val nowMillis = now.toEpochMilli()
+        val resolver = TaskReminderResolver(
+            tasks = tasks,
+            deletedTaskIds = deletedTaskIds,
+            zoneId = zoneId,
+            lateGraceMillis = lateGraceMillis,
+        )
+        val replayed = mutableListOf<TaskReminderAlarm>()
+        val replayedOccurrences = mutableSetOf<String>()
+        storedTriggers.entries
+            .filter { (_, trigger) ->
+                trigger <= nowMillis && nowMillis - trigger <= lateGraceMillis
+            }
+            .sortedWith(compareBy({ it.value }, { it.key }))
+            .forEach { (taskId, triggerMillis) ->
+                val resolved = resolver.resolveByTrigger(taskId, triggerMillis, now)
+                    ?: resolver.resolveReplacementFor(taskId, triggerMillis, now)
+                    ?: return@forEach
+                val occurrenceKey = ReminderPresentationPolicy.sessionToken(
+                    resolved.task.id,
+                    triggerMillis,
+                )
+                if (!replayedOccurrences.add(occurrenceKey)) return@forEach
+                // 过去到点的补排只需要唤醒一次；保留原 generation 时刻让 receiver
+                // 再次校验 12 小时窗口，不显示系统闹钟图标。
+                replayed += TaskReminderAlarm(
+                    taskId = taskId,
+                    triggerAt = Instant.ofEpochMilli(triggerMillis),
+                )
+            }
+        return replayed
     }
 
     /**

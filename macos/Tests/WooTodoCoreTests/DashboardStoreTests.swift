@@ -76,6 +76,46 @@ struct DashboardStoreTests {
         #expect(edited.scheduleVersion == 2)
     }
 
+    @Test("旧编辑器不能静默把 v3 规则降级或改周期")
+    func editingPatternTaskRejectsDowngrade() throws {
+        let now = date("2026-01-31T10:00:00+08:00")
+        let task = try TodoTask(
+            title: "月末任务",
+            categoryID: "main",
+            startDate: date("2026-01-31"),
+            endDate: nil,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: date("2026-01-29"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31",
+            reminderMode: "both"
+        )
+        let repository = DashboardMemoryRepository(tasks: [task])
+        let store = DashboardStore(repository: repository, now: { now })
+        store.reload()
+
+        store.edit(
+            id: task.id,
+            title: "改成一次性",
+            categoryID: "main",
+            startDate: task.startDate,
+            endDate: task.endDate,
+            reminderTime: task.reminderTime,
+            reminderDate: task.reminderDate,
+            recurrence: .once
+        )
+
+        #expect(store.errorMessage == TaskValidationError.invalidPatternEdit.localizedDescription)
+        let unchanged = try #require(repository.tasks.first)
+        #expect(unchanged.title == "月末任务")
+        #expect(unchanged.recurrence == .daily)
+        #expect(unchanged.repeatRule == "M:1:31")
+        #expect(unchanged.reminderMode == "both")
+        #expect(unchanged.scheduleVersion == 3)
+    }
+
     @Test("列表分组包含逾期、今天、未安排和今天完成")
     func sectionsGroupTasks() throws {
         let now = date("2026-07-15T12:00:00+08:00")

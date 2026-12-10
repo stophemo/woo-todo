@@ -424,6 +424,189 @@ struct MCPServerTests {
         #expect(try task(in: updated)["recurrence"] as? String == "once")
     }
 
+    @Test("add_task 和 update_task 支持 v3 规则且不丢提醒模式")
+    func addAndUpdatePatternRule() async throws {
+        let repository = MCPTestRepository()
+        let handler = makeHandler(repository: repository, now: { testNow })
+        let added = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "月末规则",
+                "startDate": "2026-11-30",
+                "reminderTime": "09:00",
+                "reminderDate": "2026-11-28",
+                "repeatRule": "M:1:31",
+                "reminderMode": "both",
+            ],
+            handler: handler
+        )
+        #expect(!added.isError, "\(added.text)")
+        let addedTask = try task(in: added)
+        #expect(addedTask["scheduleVersion"] as? Int == 3)
+        #expect(addedTask["repeatRule"] as? String == "M:1:31")
+        #expect(addedTask["reminderMode"] as? String == "both")
+        #expect(addedTask["recurrence"] as? String == "daily")
+        #expect(addedTask["repeatEveryDays"] as? Int == 1)
+        #expect(addedTask["alarmEnabled"] as? Bool == false)
+        let id = try #require(addedTask["id"] as? String)
+
+        let renamed = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "title": "只改标题"],
+            handler: handler
+        )
+        let renamedTask = try task(in: renamed)
+        #expect(renamedTask["repeatRule"] as? String == "M:1:31")
+        #expect(renamedTask["reminderMode"] as? String == "both")
+        #expect(renamedTask["startDate"] as? String == "2026-11-30")
+        #expect(repository.tasks.first?.repeatRule == "M:1:31")
+
+        let rejectedAlarm = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "alarmEnabled": true],
+            handler: handler
+        )
+        #expect(rejectedAlarm.isError)
+
+        let rejectedDowngrade = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "recurrence": "once"],
+            handler: handler
+        )
+        #expect(rejectedDowngrade.isError)
+        #expect(repository.tasks.first?.repeatRule == "M:1:31")
+        #expect(repository.tasks.first?.reminderMode == "both")
+        #expect(repository.tasks.first?.scheduleVersion == 3)
+
+        let downgraded = try await callTool(
+            "update_task",
+            arguments: [
+                "taskId": id,
+                "recurrence": "once",
+                "repeatRule": NSNull(),
+            ],
+            handler: handler
+        )
+        #expect(!downgraded.isError, "\(downgraded.text)")
+        let downgradedTask = try task(in: downgraded)
+        #expect(downgradedTask["recurrence"] as? String == "once")
+        #expect(downgradedTask["repeatRule"] as? String == nil)
+        #expect(downgradedTask["scheduleVersion"] as? Int == 3)
+        #expect(repository.tasks.first?.repeatRule == nil)
+    }
+
+    @Test("update_task 不会静默引入 v3 规则或提醒方式")
+    func rejectsPartialPatternEdits() async throws {
+        let repository = MCPTestRepository()
+        let handler = makeHandler(repository: repository, now: { testNow })
+        let added = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "v3 一次性",
+                "startDate": "2026-11-30",
+                "reminderTime": "09:00",
+                "reminderMode": "sound",
+            ],
+            handler: handler
+        )
+        #expect(!added.isError, "\(added.text)")
+        let addedTask = try task(in: added)
+        #expect(addedTask["scheduleVersion"] as? Int == 3)
+        #expect(addedTask["repeatRule"] as? String == nil)
+        let id = try #require(addedTask["id"] as? String)
+
+        let ruleWithoutRecurrence = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "repeatRule": "D:2"],
+            handler: handler
+        )
+        #expect(ruleWithoutRecurrence.isError)
+
+        let recurrenceWithoutRule = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "recurrence": "daily"],
+            handler: handler
+        )
+        #expect(recurrenceWithoutRule.isError)
+
+        let modeWithoutTime = try await callTool(
+            "update_task",
+            arguments: ["taskId": id, "reminderTime": NSNull(), "reminderMode": "both"],
+            handler: handler
+        )
+        #expect(modeWithoutTime.isError)
+
+        #expect(repository.tasks.first?.recurrence == .once)
+        #expect(repository.tasks.first?.repeatRule == nil)
+        #expect(repository.tasks.first?.reminderMode == "sound")
+        #expect(repository.tasks.first?.scheduleVersion == 3)
+    }
+
+    @Test("v3 规则会校验格式、提醒模式和时间")
+    func validatesPatternArguments() async throws {
+        let repository = MCPTestRepository()
+        let handler = makeHandler(repository: repository, now: { testNow })
+        let badRule = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "错误规则",
+                "startDate": "2026-11-20",
+                "repeatRule": "D:01",
+            ],
+            handler: handler
+        )
+        #expect(badRule.isError)
+
+        for rawRule in [" CN_WORKDAY", "CN_WORKDAY ", "D:1\n", ""] {
+            let paddedRule = try await callTool(
+                "add_task",
+                arguments: [
+                    "title": "规则带空白",
+                    "startDate": "2026-11-20",
+                    "repeatRule": rawRule,
+                ],
+                handler: handler
+            )
+            #expect(paddedRule.isError, "repeatRule \(rawRule.debugDescription) 应拒绝")
+        }
+
+        let modeWithoutTime = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "无提醒模式",
+                "startDate": "2026-11-20",
+                "repeatRule": "CN_WORKDAY",
+                "reminderMode": "sound",
+            ],
+            handler: handler
+        )
+        #expect(modeWithoutTime.isError)
+
+        let conflicting = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "冲突规则",
+                "startDate": "2026-11-20",
+                "recurrence": "weekly",
+                "repeatRule": "D:2",
+            ],
+            handler: handler
+        )
+        #expect(conflicting.isError)
+
+        let valid = try await callTool(
+            "add_task",
+            arguments: [
+                "title": "工作日",
+                "startDate": "2026-11-20",
+                "repeatRule": "CN_WORKDAY",
+            ],
+            handler: handler
+        )
+        #expect(!valid.isError, "\(valid.text)")
+        #expect(try task(in: valid)["repeatRule"] as? String == "CN_WORKDAY")
+    }
+
     @Test("list_tasks 正确显示旧排期任务的字段")
     func listLegacyScheduleFields() async throws {
         let repository = MCPTestRepository()

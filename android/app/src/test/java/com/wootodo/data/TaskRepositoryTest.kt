@@ -204,6 +204,101 @@ class TaskRepositoryTest {
     }
 
     @Test
+    fun `v3日程保存重复规则与提醒方式并拒绝非法组合`() = runBlocking {
+        val reminderTime = LocalTime.of(9, 0)
+        val id = repository.create(
+            TaskDraft(
+                title = "工作日重复",
+                startDate = date,
+                recurrence = TaskRecurrence.DAILY,
+                scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+                reminderTime = reminderTime,
+                repeatRule = "CN_WORKDAY",
+                reminderMode = "vibrate",
+            ),
+        )
+        val task = repository.get(id)!!
+        assertEquals(TaskScheduleRules.ADVANCED_VERSION, task.scheduleVersion)
+        assertEquals(1, task.repeatEveryDays)
+        assertEquals("CN_WORKDAY", task.repeatRule)
+        assertEquals("vibrate", task.reminderMode)
+        assertFalse(task.alarmEnabled)
+
+        assertTrue(
+            repository.update(
+                id,
+                TaskDraft(
+                    title = "工作日重复",
+                    startDate = date,
+                    recurrence = TaskRecurrence.DAILY,
+                    scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+                    reminderTime = reminderTime,
+                    repeatRule = "W:2:135",
+                    reminderMode = "silent",
+                ),
+            ),
+        )
+        assertEquals("W:2:135", repository.get(id)!!.repeatRule)
+        assertEquals("silent", repository.get(id)!!.reminderMode)
+
+        val invalidDrafts = listOf(
+            TaskDraft(
+                title = "缺少规则",
+                startDate = date,
+                recurrence = TaskRecurrence.DAILY,
+                scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+            ),
+            TaskDraft(
+                title = "一次性带规则",
+                startDate = date,
+                scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+                repeatRule = "D:2",
+            ),
+            TaskDraft(
+                title = "规则无效",
+                startDate = date,
+                recurrence = TaskRecurrence.DAILY,
+                scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+                repeatRule = "W:1:21",
+            ),
+            TaskDraft(
+                title = "提醒方式缺少时间",
+                startDate = date,
+                scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+                reminderMode = "sound",
+            ),
+            TaskDraft(
+                title = "旧提醒开关",
+                startDate = date,
+                scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+                reminderTime = reminderTime,
+                alarmEnabled = true,
+            ),
+            TaskDraft(
+                title = "多天间隔",
+                startDate = date,
+                recurrence = TaskRecurrence.DAILY,
+                scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+                repeatEveryDays = 7,
+                repeatRule = "D:7",
+            ),
+            TaskDraft(
+                title = "提醒方式非法",
+                startDate = date,
+                scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+                reminderTime = reminderTime,
+                reminderMode = "loud",
+            ),
+        )
+        invalidDrafts.forEach { draft ->
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { repository.create(draft) }
+            }
+        }
+        Unit
+    }
+
+    @Test
     fun `无日期任务可设置显式提醒日期和时间`() = runBlocking {
         val reminderDate = date.plusDays(3)
         val reminderTime = LocalTime.of(9, 30)

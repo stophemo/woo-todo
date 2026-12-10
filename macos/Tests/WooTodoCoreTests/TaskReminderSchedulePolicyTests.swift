@@ -444,6 +444,241 @@ struct TaskReminderSchedulePolicyTests {
         #expect(candidates[2].task.startDate == day("2026-07-27"))
     }
 
+
+    @Test func projectsPatternReminderWithFixedOffsetFromAnchor() throws {
+        let now = at("2026-02-27", hour: 8)
+        let task = try TodoTask(
+            title: "月末提前提醒",
+            categoryID: "main",
+            startDate: day("2026-01-31"),
+            endDate: nil,
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: day("2026-01-29"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31",
+            reminderMode: "vibrate"
+        )
+
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [task],
+            now: now,
+            windowDays: 70
+        )
+
+        // 二月末这一期的提前提醒已在 2/26 触发，窗口从 2/27 起只剩三月和四月。
+        let march = try #require(candidates.first { $0.task.startDate == day("2026-03-31") })
+        #expect(march.task.reminderDate == day("2026-03-29"))
+        #expect(march.task.repeatRule == "M:1:31")
+        #expect(march.task.scheduleVersion == 3)
+        #expect(march.fireDate == at("2026-03-29", hour: 9))
+        #expect(march.task.reminderMode == "vibrate")
+
+        let april = try #require(candidates.first { $0.task.startDate == day("2026-04-30") })
+        #expect(april.task.reminderDate == day("2026-04-28"))
+        #expect(april.fireDate == at("2026-04-28", hour: 9))
+    }
+
+    @Test func defaultReminderModeStillDeliversOrdinaryReminder() throws {
+        let task = try TodoTask(
+            title: "缺省提醒方式",
+            categoryID: "main",
+            startDate: day("2026-07-24"),
+            endDate: nil,
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: day("2026-07-23"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "D:1",
+            reminderMode: nil
+        )
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [task],
+            now: at("2026-07-23", hour: 8),
+            windowDays: 0
+        )
+        #expect(candidates.count == 1)
+        #expect(candidates.first?.task.reminderMode == nil)
+        #expect(candidates.first?.fireDate == at("2026-07-23", hour: 9))
+    }
+
+    @Test func defaultReminderModeWithoutTimeDoesNotRemind() throws {
+        let task = try TodoTask(
+            title: "缺省提醒方式无时间",
+            categoryID: "main",
+            startDate: day("2026-07-24"),
+            endDate: nil,
+            reminderTime: nil,
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "D:1",
+            reminderMode: nil
+        )
+        #expect(TaskReminderSchedulePolicy.candidates(
+            tasks: [task],
+            now: at("2026-07-23", hour: 8),
+            windowDays: 0
+        ).isEmpty)
+    }
+
+    @Test func nonOccurrencePatternAnchorDoesNotRemind() throws {
+        let anchor = try TodoTask(
+            title: "非发生日锚点",
+            categoryID: "main",
+            startDate: day("2026-07-24"),
+            endDate: nil,
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: day("2026-07-23"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "W:2:13",
+            reminderMode: "both"
+        )
+
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [anchor],
+            now: at("2026-07-23", hour: 8),
+            windowDays: 14
+        )
+
+        // 周五锚点只确定相位；首个双周发生日是 8/3、8/5，提醒各提前一天。
+        #expect(candidates.map(\.task.startDate) == [day("2026-08-03"), day("2026-08-05")])
+        #expect(candidates.map(\.task.reminderDate) == [day("2026-08-02"), day("2026-08-04")])
+        #expect(candidates.allSatisfy { $0.task.id != anchor.id })
+    }
+
+    @Test func weekendWorkdayAnchorProjectsMondayWithDefaultReminderMode() throws {
+        let reminder = try TaskReminderTime(hour: 9, minute: 0)
+        let anchor = try TodoTask(
+            title: "周末首期工作日",
+            categoryID: "main",
+            startDate: day("2026-11-21"),
+            endDate: nil,
+            reminderTime: reminder,
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "CN_WORKDAY",
+            reminderMode: nil
+        )
+
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [anchor],
+            now: at("2026-11-21", hour: 8),
+            windowDays: 2
+        )
+
+        // 周六锚点不是规则发生日，但未来首个合法首期周一仍应正常投影；
+        // 缺省提醒方式不能丢掉已设置的提醒时间。
+        #expect(candidates.map(\.task.startDate) == [day("2026-11-23")])
+        let monday = try #require(candidates.first)
+        #expect(monday.task.id != anchor.id)
+        #expect(monday.task.reminderTime == reminder)
+        #expect(monday.task.reminderDate == nil)
+        #expect(monday.task.reminderMode == nil)
+        #expect(monday.fireDate == at("2026-11-23", hour: 9))
+    }
+
+    @Test func twoWeekWeekdayAnchorProjectsFutureFirstOccurrence() throws {
+        let reminder = try TaskReminderTime(hour: 9, minute: 0)
+        let anchor = try TodoTask(
+            title: "双周首期非发生日",
+            categoryID: "main",
+            startDate: day("2026-11-21"),
+            endDate: nil,
+            reminderTime: reminder,
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "W:2:13",
+            reminderMode: nil
+        )
+
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [anchor],
+            now: at("2026-11-21", hour: 8),
+            windowDays: 10
+        )
+
+        // 周六锚点所在周为第 0 周，双周规则的首个未来合法首期是 11/30 周一。
+        #expect(candidates.map(\.task.startDate) == [day("2026-11-30")])
+        let monday = try #require(candidates.first)
+        #expect(monday.task.id != anchor.id)
+        #expect(monday.task.reminderTime == reminder)
+        #expect(monday.task.reminderMode == nil)
+        #expect(monday.fireDate == at("2026-11-30", hour: 9))
+    }
+
+    @Test func patternProjectionUsesFirstOccurrenceReminderOffset() throws {
+        let earliest = try TodoTask(
+            title: "月末提前提醒",
+            categoryID: "main",
+            startDate: day("2026-01-31"),
+            endDate: nil,
+            updatedAt: at("2026-01-31", hour: 8),
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: day("2026-01-29"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31"
+        )
+        let later = try TodoTask(
+            title: "月末提前提醒",
+            categoryID: "main",
+            startDate: day("2026-02-28"),
+            endDate: nil,
+            updatedAt: at("2026-02-28", hour: 8),
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            // 后续实例的提醒日被编辑偏移，但系列相位仍以首期为准。
+            reminderDate: day("2026-02-27"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31"
+        )
+
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [earliest, later],
+            now: at("2026-03-01", hour: 8),
+            windowDays: 40
+        )
+
+        let march = try #require(candidates.first { $0.task.startDate == day("2026-03-31") })
+        #expect(march.task.reminderDate == day("2026-03-29"))
+        #expect(march.fireDate == at("2026-03-29", hour: 9))
+    }
+
+    @Test func deletedPatternOccurrenceStopsProjection() throws {
+        let now = at("2026-02-27", hour: 8)
+        let task = try TodoTask(
+            title: "隔天提醒",
+            categoryID: "main",
+            startDate: day("2026-01-01"),
+            endDate: nil,
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "D:2"
+        )
+        let deletedID = RecurringTaskSettler.occurrenceID(
+            seriesID: task.seriesID,
+            startDate: day("2026-03-02")
+        )
+        let candidates = TaskReminderSchedulePolicy.candidates(
+            tasks: [task],
+            now: now,
+            deletedTaskIDs: [deletedID],
+            windowDays: 10
+        )
+        #expect(candidates.allSatisfy { $0.task.startDate ?? .distantPast < day("2026-03-02") })
+    }
+
     private func day(_ value: String) -> Date {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")

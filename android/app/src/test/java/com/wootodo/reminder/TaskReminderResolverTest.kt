@@ -3,8 +3,10 @@ package com.wootodo.reminder
 import com.wootodo.data.TaskEntity
 import com.wootodo.data.toDomain
 import com.wootodo.domain.RecurringTaskSettler
+import com.wootodo.domain.SchedulePattern
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskRecurrence
+import com.wootodo.domain.TaskScheduleRules
 import com.wootodo.domain.TaskStatus
 import java.time.Instant
 import java.time.LocalDate
@@ -639,6 +641,186 @@ class TaskReminderResolverTest {
     }
 
     @Test
+    fun `v3 每三月投影保持首期相位而不随夹紧漂移`() {
+        val january = patternTask(
+            rule = "M:3:31",
+            start = LocalDate.of(2026, 1, 31),
+        ).copy(
+            id = "january",
+            status = TaskStatus.COMPLETED,
+            updatedAt = 1,
+            settledAt = LocalDate.of(2026, 1, 31).atTime(18, 0).atZone(zone).toInstant().toEpochMilli(),
+        )
+        val april = patternTask(
+            rule = "M:3:31",
+            start = LocalDate.of(2026, 4, 30),
+        ).copy(
+            id = "april",
+            status = TaskStatus.COMPLETED,
+            updatedAt = 2,
+            settledAt = LocalDate.of(2026, 4, 30).atTime(18, 0).atZone(zone).toInstant().toEpochMilli(),
+        )
+
+        val projection = resolver(listOf(january, april))
+            .projections(Instant.parse("2026-07-01T04:00:00Z"))
+            .single()
+
+        assertEquals(LocalDate.of(2026, 7, 31), projection.task.startDate)
+    }
+
+    @Test
+    fun `v3 每日规则投影下一期并保留确定性 id`() {
+        val anchor = patternTask(rule = "D:1", start = LocalDate.of(2026, 11, 20))
+        val now = Instant.parse("2026-11-20T04:00:00Z")
+
+        val projection = resolver(listOf(anchor)).projections(now).single()
+
+        assertEquals(LocalDate.of(2026, 11, 21), projection.task.startDate)
+        assertEquals(LocalDate.of(2026, 11, 21), projection.task.reminderDate)
+        assertEquals(RecurringTaskSettler.occurrenceId(seriesId, projection.task.startDate!!), projection.task.id)
+        assertEquals(anchor.id, projection.openTaskId)
+        assertTrue(projection.isProjected)
+        assertEquals("D:1", projection.task.repeatRule)
+        assertEquals("sound", projection.task.reminderMode)
+    }
+
+    @Test
+    fun `v3 anchor 已完成时仍能投影下一期`() {
+        val settledAt = LocalDate.of(2026, 11, 19).atTime(18, 0).atZone(zone).toInstant().toEpochMilli()
+        val anchor = patternTask(
+            rule = "D:1",
+            start = LocalDate.of(2026, 11, 18),
+        ).copy(status = TaskStatus.COMPLETED, settledAt = settledAt)
+
+        val projection = resolver(listOf(anchor)).projections(Instant.parse("2026-11-20T04:00:00Z")).single()
+
+        assertEquals(LocalDate.of(2026, 11, 20), projection.task.startDate)
+        assertEquals(LocalDate.of(2026, 11, 20), projection.task.reminderDate)
+    }
+
+    @Test
+    fun `v3 无提醒模式时投影普通通知且不请求全屏`() {
+        val anchor = patternTask(rule = "D:1", start = LocalDate.of(2026, 11, 20), mode = null)
+        val now = Instant.parse("2026-11-21T04:00:00Z")
+        val trigger = Instant.parse("2026-11-21T11:00:00Z")
+        val resolver = resolver(listOf(anchor))
+
+        val projection = resolver.projections(now).single()
+        assertEquals(LocalDate.of(2026, 11, 21), projection.task.startDate)
+        assertNull(projection.task.reminderMode)
+
+        val resolved = resolver.resolveByTrigger(
+            taskId = projection.task.id,
+            expectedTriggerMillis = trigger.toEpochMilli(),
+            now = trigger,
+        )
+        assertEquals(projection.task.id, resolved?.task?.id)
+        assertNull(resolved?.task?.reminderMode)
+
+        val plan = ReminderPresentationPolicy.resolve(
+            task = resolved!!.task,
+            fullScreenAllowed = true,
+        )
+        assertFalse(plan.fullScreen)
+        assertEquals("task_reminder", plan.channelId)
+    }
+
+    @Test
+    fun `v3 工作日锚点在周末时投影首个合法工作日`() {
+        val anchor = patternTask(
+            rule = "CN_WORKDAY",
+            start = LocalDate.of(2026, 7, 4),
+        )
+
+        val projection = resolver(listOf(anchor))
+            .projections(Instant.parse("2026-07-04T04:00:00Z"))
+            .single()
+
+        assertEquals(LocalDate.of(2026, 7, 6), projection.task.startDate)
+        assertEquals(LocalDate.of(2026, 7, 6), projection.task.reminderDate)
+    }
+
+    @Test
+    fun `v3 删除未来一期后投影在当前期停止`() {
+        val anchor = patternTask(rule = "D:1", start = LocalDate.of(2026, 11, 20))
+        val deleted = RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 11, 22))
+
+        val projections = resolver(
+            listOf(anchor),
+            deletedIds = setOf(deleted),
+        ).projections(Instant.parse("2026-11-21T12:00:00Z"))
+
+        assertEquals(listOf(LocalDate.of(2026, 11, 21)), projections.map { it.task.startDate })
+    }
+
+    @Test
+    fun `v3 删除日期之后不会补造跨多日投影`() {
+        val anchor = patternTask(rule = "D:1", start = LocalDate.of(2026, 11, 20))
+        val deleted = RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 11, 22))
+
+        val projections = resolver(
+            listOf(anchor),
+            deletedIds = setOf(deleted),
+        ).projections(Instant.parse("2026-11-25T04:00:00Z"))
+
+        assertTrue(projections.isEmpty())
+    }
+
+    @Test
+    fun `v3 正提醒偏移按触发日反推发生日`() {
+        val anchor = patternTask(
+            rule = "D:1",
+            start = LocalDate.of(2026, 11, 20),
+            reminderDate = LocalDate.of(2026, 11, 21),
+        )
+        val expectedStart = LocalDate.of(2026, 11, 21)
+        val trigger = LocalDate.of(2026, 11, 22).atTime(19, 0).atZone(zone).toInstant()
+
+        val resolved = resolver(listOf(anchor)).resolveByTrigger(
+            taskId = RecurringTaskSettler.occurrenceId(seriesId, expectedStart),
+            expectedTriggerMillis = trigger.toEpochMilli(),
+            now = trigger,
+        )
+
+        assertEquals(expectedStart, resolved?.task?.startDate)
+        assertEquals(LocalDate.of(2026, 11, 22), resolved?.task?.reminderDate)
+        assertEquals(anchor.id, resolved?.openTaskId)
+        assertTrue(resolved?.isProjected == true)
+    }
+
+    @Test
+    fun `v3 正偏移且锚点尚未到提醒日时仍投影下一期`() {
+        val anchor = patternTask(
+            rule = "D:1",
+            start = LocalDate.of(2026, 11, 20),
+            reminderDate = LocalDate.of(2026, 11, 21),
+        )
+
+        val projection = resolver(listOf(anchor))
+            .projections(Instant.parse("2026-11-20T04:00:00Z"))
+            .single()
+
+        assertEquals(LocalDate.of(2026, 11, 21), projection.task.startDate)
+        assertEquals(LocalDate.of(2026, 11, 22), projection.task.reminderDate)
+    }
+
+    @Test
+    fun `v3 投影与结算使用同一规则且不补投影已跳过日期`() {
+        val anchor = patternTask(rule = "D:2", start = LocalDate.of(2026, 11, 16)).toEntity()
+        val settled = RecurringTaskSettler.settle(
+            listOf(anchor),
+            LocalDate.of(2026, 11, 20),
+            LocalDate.of(2026, 11, 20).atTime(12, 0).atZone(zone).toInstant().toEpochMilli(),
+        )
+
+        val projections = resolver((settled.updatedTasks + settled.createdTasks).map { it.toDomain() })
+            .projections(Instant.parse("2026-11-20T12:00:00Z"))
+
+        assertTrue(projections.none { it.task.startDate == LocalDate.of(2026, 11, 18) })
+        assertTrue(projections.all { it.task.startDate == null || SchedulePattern.parse("D:2")!!.matches(LocalDate.of(2026, 11, 16), it.task.startDate!!) })
+    }
+
+    @Test
     fun `当前期已到点且未来期同时存在时只返回两个投影`() {
         val anchor = anchorTask(
             start = LocalDate.of(2026, 7, 24),
@@ -652,6 +834,193 @@ class TaskReminderResolverTest {
         assertEquals(LocalDate.of(2026, 7, 25), projections[0].task.startDate)
         assertEquals(LocalDate.of(2026, 7, 26), projections[1].task.startDate)
         assertFalse(projections[0].task.id == projections[1].task.id)
+    }
+
+    @Test
+    fun `v3 非发生日真实实例既不投递也不能被补偿复活`() {
+        val anchor = patternTask(
+            rule = "W:2:13",
+            start = LocalDate.of(2026, 7, 24),
+            reminderDate = LocalDate.of(2026, 7, 23),
+        )
+        val trigger = LocalDate.of(2026, 7, 23)
+            .atTime(19, 0)
+            .atZone(zone)
+            .toInstant()
+        val resolver = resolver(listOf(anchor))
+
+        assertNull(
+            resolver.resolveByTrigger(
+                taskId = anchor.id,
+                expectedTriggerMillis = trigger.toEpochMilli(),
+                now = trigger,
+            ),
+        )
+
+        val completed = anchor.copy(status = TaskStatus.COMPLETED)
+        assertNull(
+            resolver(listOf(completed)).resolveReplacementFor(
+                taskId = anchor.id,
+                expectedTriggerMillis = trigger.toEpochMilli(),
+                now = trigger,
+            ),
+        )
+
+        // 同 series 另一条 pending 也不是发生日时，补偿不能把它当成新当前实例。
+        val anotherNonOccurrence = anchor.copy(
+            id = "22222222-2222-4222-8222-222222222222",
+            startDate = LocalDate.of(2026, 7, 25),
+            updatedAt = 2,
+        )
+        assertNull(
+            resolver(listOf(completed, anotherNonOccurrence)).resolveReplacementFor(
+                taskId = anchor.id,
+                expectedTriggerMillis = trigger.toEpochMilli(),
+                now = trigger,
+            ),
+        )
+    }
+
+    @Test
+    fun `v3 非发生日锚点之后仍从首个规则日投影`() {
+        val anchor = patternTask(
+            rule = "W:2:13",
+            start = LocalDate.of(2026, 7, 24),
+            reminderDate = LocalDate.of(2026, 7, 23),
+        )
+        val firstStart = LocalDate.of(2026, 8, 3)
+        val trigger = LocalDate.of(2026, 8, 2)
+            .atTime(19, 0)
+            .atZone(zone)
+            .toInstant()
+
+        val projection = resolver(listOf(anchor))
+            .projections(Instant.parse("2026-07-24T00:00:00Z"))
+            .single()
+
+        assertEquals(firstStart, projection.task.startDate)
+        assertEquals(LocalDate.of(2026, 8, 2), projection.task.reminderDate)
+
+        val resolved = resolver(listOf(anchor)).resolveByTrigger(
+            taskId = RecurringTaskSettler.occurrenceId(seriesId, firstStart),
+            expectedTriggerMillis = trigger.toEpochMilli(),
+            now = trigger,
+        )
+        assertEquals(firstStart, resolved?.task?.startDate)
+        assertEquals(anchor.id, resolved?.openTaskId)
+    }
+
+    @Test
+    fun `v3 工作日未知年份不投影也不投递真实实例`() {
+        val anchor = patternTask(
+            rule = "CN_WORKDAY",
+            start = LocalDate.of(2099, 3, 1),
+        )
+        val trigger = LocalDate.of(2099, 3, 1)
+            .atTime(19, 0)
+            .atZone(zone)
+            .toInstant()
+
+        assertNull(
+            resolver(listOf(anchor)).resolveByTrigger(
+                taskId = anchor.id,
+                expectedTriggerMillis = trigger.toEpochMilli(),
+                now = trigger,
+            ),
+        )
+        assertTrue(resolver(listOf(anchor)).projections(trigger).isEmpty())
+    }
+
+    @Test
+    fun `v3 同规则最早日期确定相位并让夹紧实例继续规则日`() {
+        val earliest = patternTask(
+            rule = "M:1:31",
+            start = LocalDate.of(2026, 1, 31),
+            reminderDate = LocalDate.of(2026, 2, 2),
+        )
+        // 当前实例是 2 月夹紧后的 28 日，提醒偏移与首期不同也不能带偏相位。
+        val clamped = earliest.copy(
+            id = RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 2, 28)),
+            startDate = LocalDate.of(2026, 2, 28),
+            reminderDate = LocalDate.of(2026, 2, 28),
+            updatedAt = 2,
+        )
+        val nextStart = LocalDate.of(2026, 3, 31)
+        val nextTrigger = LocalDate.of(2026, 4, 2)
+            .atTime(19, 0)
+            .atZone(zone)
+            .toInstant()
+
+        val projection = resolver(listOf(earliest, clamped))
+            .projections(Instant.parse("2026-02-28T12:00:00Z"))
+            .single()
+
+        assertEquals(nextStart, projection.task.startDate)
+        assertEquals(LocalDate.of(2026, 4, 2), projection.task.reminderDate)
+
+        val resolved = resolver(listOf(earliest, clamped)).resolveByTrigger(
+            taskId = RecurringTaskSettler.occurrenceId(seriesId, nextStart),
+            expectedTriggerMillis = nextTrigger.toEpochMilli(),
+            now = nextTrigger,
+        )
+        assertEquals(nextStart, resolved?.task?.startDate)
+    }
+
+    @Test
+    fun `v3 工作日投影遵守调休上班和法定休假`() {
+        val beforeHoliday = patternTask(
+            rule = "CN_WORKDAY",
+            start = LocalDate.of(2026, 2, 27),
+            reminderDate = LocalDate.of(2026, 2, 27),
+        )
+        val makeup = resolver(listOf(beforeHoliday)).projections(
+            Instant.parse("2026-02-27T12:00:00Z"),
+        ).single()
+        assertEquals(LocalDate.of(2026, 2, 28), makeup.task.startDate)
+
+        val beforeQingming = patternTask(
+            rule = "CN_WORKDAY",
+            start = LocalDate.of(2026, 4, 3),
+            reminderDate = LocalDate.of(2026, 4, 3),
+        )
+        val resumed = resolver(listOf(beforeQingming)).projections(
+            Instant.parse("2026-04-03T12:00:00Z"),
+        ).single()
+        assertEquals(LocalDate.of(2026, 4, 7), resumed.task.startDate)
+    }
+
+    @Test
+    fun `v3 MCP 非发生日首期之后仍按首期相位投影`() {
+        val seed = patternTask(
+            rule = "W:2:13",
+            start = LocalDate.of(2026, 7, 24),
+            reminderDate = LocalDate.of(2026, 7, 23),
+        )
+        val currentStart = LocalDate.of(2026, 8, 3)
+        val current = seed.copy(
+            id = RecurringTaskSettler.occurrenceId(seriesId, currentStart),
+            startDate = currentStart,
+            reminderDate = LocalDate.of(2026, 8, 2),
+            updatedAt = 2,
+        )
+        val nextStart = LocalDate.of(2026, 8, 5)
+        val nextTrigger = LocalDate.of(2026, 8, 4)
+            .atTime(19, 0)
+            .atZone(zone)
+            .toInstant()
+
+        val projection = resolver(listOf(seed, current))
+            .projections(Instant.parse("2026-08-03T00:00:00Z"))
+            .single()
+        assertEquals(nextStart, projection.task.startDate)
+        assertEquals(LocalDate.of(2026, 8, 4), projection.task.reminderDate)
+
+        val resolved = resolver(listOf(seed, current)).resolveByTrigger(
+            taskId = RecurringTaskSettler.occurrenceId(seriesId, nextStart),
+            expectedTriggerMillis = nextTrigger.toEpochMilli(),
+            now = nextTrigger,
+        )
+        assertEquals(nextStart, resolved?.task?.startDate)
     }
 
     private fun resolver(
@@ -676,7 +1045,24 @@ class TaskReminderResolverTest {
         recurrence = recurrence,
         scheduleVersion = scheduleVersion,
         repeatEveryDays = repeatEveryDays,
+        repeatRule = repeatRule,
+        reminderMode = reminderMode,
         alarmEnabled = alarmEnabled,
+    )
+
+    private fun patternTask(
+        rule: String,
+        start: LocalDate,
+        reminderDate: LocalDate = start,
+        mode: String? = "sound",
+    ): Task = anchorTask(
+        start = start,
+        reminderDate = reminderDate,
+        scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+    ).copy(
+        repeatEveryDays = 1,
+        repeatRule = rule,
+        reminderMode = mode,
     )
 
     private fun anchorTask(

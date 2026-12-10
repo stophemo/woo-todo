@@ -469,6 +469,132 @@ struct TodayStoreTests {
         #expect(edited.scheduleVersion == 2)
     }
 
+
+    @Test("旧编辑器改标题和状态不会抹掉 v3 规则或误推进")
+    func editingPatternTaskKeepsRuleAndAnchor() throws {
+        let now = date("2026-01-31T10:00:00+08:00")
+        let task = try TodoTask(
+            title: "月末任务",
+            categoryID: "main",
+            startDate: date("2026-01-31"),
+            endDate: nil,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: date("2026-01-29"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31",
+            reminderMode: "both"
+        )
+        let repository = TodayMemoryRepository(tasks: [task])
+        let store = TodayStore(repository: repository, now: { now })
+        store.reload()
+
+        store.edit(
+            id: task.id,
+            title: "改过标题的月末任务",
+            categoryID: "main",
+            startDate: task.startDate,
+            endDate: task.endDate,
+            reminderTime: task.reminderTime,
+            reminderDate: task.reminderDate,
+            recurrence: .daily
+        )
+
+        var edited = try #require(repository.tasks.only)
+        #expect(edited.title == "改过标题的月末任务")
+        #expect(edited.startDate == date("2026-01-31"))
+        #expect(edited.repeatRule == "M:1:31")
+        #expect(edited.reminderMode == "both")
+        #expect(edited.scheduleVersion == 3)
+        #expect(edited.repeatEveryDays == 1)
+        #expect(edited.alarmEnabled == false)
+
+        store.toggleCompletion(id: task.id)
+        edited = try #require(repository.tasks.only)
+        #expect(edited.status == .completed)
+        #expect(edited.repeatRule == "M:1:31")
+        #expect(edited.reminderMode == "both")
+    }
+
+    @Test("旧编辑器不能静默把 v3 规则降级或改周期")
+    func editingPatternTaskRejectsDowngrade() throws {
+        let now = date("2026-01-31T10:00:00+08:00")
+        let task = try TodoTask(
+            title: "月末任务",
+            categoryID: "main",
+            startDate: date("2026-01-31"),
+            endDate: nil,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: date("2026-01-29"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31",
+            reminderMode: "both"
+        )
+        let repository = TodayMemoryRepository(tasks: [task])
+        let store = TodayStore(repository: repository, now: { now })
+        store.reload()
+
+        store.edit(
+            id: task.id,
+            title: "改成一次性",
+            categoryID: "main",
+            startDate: task.startDate,
+            endDate: task.endDate,
+            reminderTime: task.reminderTime,
+            reminderDate: task.reminderDate,
+            recurrence: .once
+        )
+
+        #expect(store.errorMessage == TaskValidationError.invalidPatternEdit.localizedDescription)
+        let unchanged = try #require(repository.tasks.only)
+        #expect(unchanged.title == "月末任务")
+        #expect(unchanged.recurrence == .daily)
+        #expect(unchanged.repeatRule == "M:1:31")
+        #expect(unchanged.reminderMode == "both")
+        #expect(unchanged.scheduleVersion == 3)
+    }
+
+    @Test("旧编辑器不能静默给 v3 一次性任务加规则或闹钟")
+    func editingOnceV3RejectsPatternAndAlarm() throws {
+        let now = date("2026-01-31T10:00:00+08:00")
+        let task = try TodoTask(
+            title: "v3 一次性",
+            categoryID: "main",
+            startDate: date("2026-01-31"),
+            endDate: nil,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            recurrence: .once,
+            scheduleVersion: 3,
+            reminderMode: "sound"
+        )
+        let repository = TodayMemoryRepository(tasks: [task])
+        let store = TodayStore(repository: repository, now: { now })
+        store.reload()
+
+        store.edit(
+            id: task.id,
+            title: "不该被改",
+            categoryID: "main",
+            startDate: task.startDate,
+            endDate: task.endDate,
+            reminderTime: task.reminderTime,
+            reminderDate: task.reminderDate,
+            recurrence: .daily,
+            alarmEnabled: true
+        )
+
+        #expect(store.errorMessage == TaskValidationError.invalidPatternEdit.localizedDescription)
+        let unchanged = try #require(repository.tasks.only)
+        #expect(unchanged.title == "v3 一次性")
+        #expect(unchanged.recurrence == .once)
+        #expect(unchanged.scheduleVersion == 3)
+        #expect(unchanged.reminderMode == "sound")
+        #expect(unchanged.alarmEnabled == false)
+    }
+
     @Test("新增排序值取现有最大值加一")
     func quickAddUsesPersistedMaxSortIndex() throws {
         let now = date("2026-07-17T22:30:00+08:00")

@@ -464,6 +464,126 @@ struct RecurringTaskSettlerTests {
         #expect(next.reminderDate == Self.day("2026-07-18"))
     }
 
+
+    @Test("v3 每月规则保留原始日锚点，跨月夹紧后回到 31 日")
+    func patternMonthlySettlementKeepsOriginalAnchor() throws {
+        let seriesID = UUID()
+        let january = try TodoTask(
+            id: RecurringTaskSettler.occurrenceID(
+                seriesID: seriesID,
+                startDate: Self.day("2026-01-31")
+            ),
+            seriesID: seriesID,
+            title: "月末结算",
+            categoryID: TaskCategory.inboxID,
+            startDate: Self.day("2026-01-31"),
+            endDate: nil,
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31"
+        )
+
+        let februaryResult = RecurringTaskSettler.settle(
+            tasks: [january],
+            today: Self.day("2026-02-28"),
+            now: Self.day("2026-02-28", hour: 12)
+        )
+        #expect(februaryResult.updatedTasks.first?.status == .pass)
+        let february = try #require(februaryResult.createdTasks.first)
+        #expect(february.startDate == Self.day("2026-02-28"))
+        #expect(february.repeatRule == "M:1:31")
+        #expect(february.repeatEveryDays == 1)
+        #expect(february.scheduleVersion == 3)
+
+        let marchResult = RecurringTaskSettler.settle(
+            tasks: februaryResult.createdTasks,
+            today: Self.day("2026-03-31"),
+            now: Self.day("2026-03-31", hour: 12)
+        )
+        let march = try #require(marchResult.createdTasks.first)
+        #expect(march.startDate == Self.day("2026-03-31"))
+        #expect(march.repeatRule == "M:1:31")
+    }
+
+    @Test("v3 规则结算幂等且保留提醒相对锚点偏移")
+    func patternSettlementIsIdempotentAndShiftsReminder() throws {
+        let task = try TodoTask(
+            title: "月初提前提醒",
+            categoryID: TaskCategory.inboxID,
+            startDate: Self.day("2026-01-31"),
+            endDate: nil,
+            reminderTime: TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: Self.day("2026-01-29"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31",
+            reminderMode: "sound"
+        )
+
+        let first = RecurringTaskSettler.settle(
+            tasks: [task],
+            today: Self.day("2026-02-28"),
+            now: Self.day("2026-02-28", hour: 12)
+        )
+        let next = try #require(first.createdTasks.first)
+        #expect(next.reminderDate == Self.day("2026-02-26"))
+        #expect(next.reminderMode == "sound")
+
+        let second = RecurringTaskSettler.settle(
+            tasks: first.createdTasks,
+            today: Self.day("2026-02-28"),
+            now: Self.day("2026-02-28", hour: 12)
+        )
+        #expect(second.isEmpty)
+    }
+
+    @Test("工作日规则未知时不结算也不误放弃")
+    func patternWorkdayUnknownLeavesSeriesUntouched() throws {
+        let task = try TodoTask(
+            title: "工作日",
+            categoryID: TaskCategory.inboxID,
+            startDate: Self.day("2028-01-05"),
+            endDate: nil,
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "CN_WORKDAY"
+        )
+        let result = RecurringTaskSettler.settle(
+            tasks: [task],
+            today: Self.day("2028-01-06"),
+            now: Self.day("2028-01-06", hour: 12)
+        )
+        #expect(result.isEmpty)
+    }
+
+    @Test("v3 已删除的下一期会终止整条系列")
+    func patternDeletedOccurrenceStopsSeries() throws {
+        let task = try TodoTask(
+            title: "隔天",
+            categoryID: TaskCategory.inboxID,
+            startDate: Self.day("2026-01-01"),
+            endDate: nil,
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "D:2"
+        )
+        let nextID = RecurringTaskSettler.occurrenceID(
+            seriesID: task.seriesID,
+            startDate: Self.day("2026-01-05")
+        )
+        let result = RecurringTaskSettler.settle(
+            tasks: [task],
+            today: Self.day("2026-01-05"),
+            now: Self.day("2026-01-05", hour: 12),
+            deletedTaskIDs: [nextID]
+        )
+        #expect(result.createdTasks.isEmpty)
+    }
+
     private func makeTask(
         title: String,
         start: String,

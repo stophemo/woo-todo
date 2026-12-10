@@ -17,6 +17,7 @@ import java.time.LocalTime
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -181,6 +182,66 @@ class SQLiteSyncStoreInstrumentedTest {
         assertEquals(LocalDate.of(2026, 7, 17), applied.startDate)
         assertEquals(null, applied.endDate)
         assertEquals(LocalTime.of(8, 15), applied.reminderTime)
+    }
+
+    @Test
+    fun `v3重复规则与提醒方式写入Outbox并随远端任务应用`() = runBlocking {
+        val taskStore = SQLiteTaskStore(database)
+        val reminderDate = LocalDate.of(2026, 7, 16)
+        val local = localTask("task-local-schedule-v3", "v3 日程").copy(
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+            alarmEnabled = false,
+            startDate = reminderDate,
+            endDate = null,
+            reminderDate = reminderDate,
+            reminderTime = LocalTime.of(9, 30),
+            repeatRule = "CN_WORKDAY",
+            reminderMode = "vibrate",
+        )
+        taskStore.insert(local)
+
+        val store = SQLiteSyncStore(database, credentials)
+        val operation = store.pendingOperations(50).single()
+        val pushed = decrypt(operation) as TaskInstancePayload
+        assertEquals(3, pushed.scheduleVersion)
+        assertEquals(1, pushed.repeatEveryDays)
+        assertFalse(pushed.alarmEnabled)
+        assertEquals(WireRecurrence.REPEAT, pushed.recurrence)
+        assertEquals(null, pushed.deadlineDate)
+        assertEquals("CN_WORKDAY", pushed.repeatRule)
+        assertEquals("vibrate", pushed.reminderMode)
+        store.acknowledgeOperations(listOf(operation.opId))
+
+        val remote = remoteTask(local.id, "远端 v3 日程").copy(
+            recurrence = WireRecurrence.REPEAT,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+            alarmEnabled = false,
+            periodStart = "2026-07-17",
+            deadlineDate = null,
+            reminderDate = "2026-07-17",
+            reminderTime = "08:15",
+            repeatRule = "W:2:135",
+            reminderMode = "silent",
+            updatedAt = 2_000,
+        )
+        store.applyRemoteOperations(
+            listOf(operation(1, "op-remote-schedule-v3", 20, remote)),
+            advancingCursorTo = 1,
+        )
+
+        val applied = requireNotNull(taskStore.getById(local.id))
+        assertEquals(TaskRecurrence.DAILY, applied.recurrence)
+        assertEquals(3, applied.scheduleVersion)
+        assertEquals(1, applied.repeatEveryDays)
+        assertFalse(applied.alarmEnabled)
+        assertEquals(LocalDate.of(2026, 7, 17), applied.startDate)
+        assertEquals(null, applied.endDate)
+        assertEquals(LocalTime.of(8, 15), applied.reminderTime)
+        assertEquals("W:2:135", applied.repeatRule)
+        assertEquals("silent", applied.reminderMode)
     }
 
     @Test

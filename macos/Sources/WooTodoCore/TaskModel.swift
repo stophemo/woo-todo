@@ -196,7 +196,10 @@ public enum TaskValidationError: LocalizedError, Equatable {
     case invalidReminderDate
     case invalidState
     case invalidRecurrence
+    case invalidRepeatRule
+    case invalidReminderMode
     case invalidAlarm
+    case invalidPatternEdit
 
     public var errorDescription: String? {
         switch self {
@@ -210,7 +213,11 @@ public enum TaskValidationError: LocalizedError, Equatable {
         case .invalidReminderDate: "提醒日期必须是有效日期，且必须同时设置提醒时间"
         case .invalidState: "任务状态与结算时间组合无效"
         case .invalidRecurrence: "重复任务必须设置任务日期，周期只能是每天或每周"
+        case .invalidRepeatRule: "v3 重复任务的重复规则无效"
+        case .invalidReminderMode: "v3 提醒方式无效，或未同时设置提醒时间"
         case .invalidAlarm: "只有设置了提醒时间才能开启系统闹钟"
+        case .invalidPatternEdit:
+            "v3 任务必须保留任务日期；规则重复和提醒方式不能在旧编辑器中修改"
         }
     }
 }
@@ -280,8 +287,12 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
     public var repeatEveryDays: Int
     /// Android 系统闹钟；macOS 只使用本地通知，但会原样同步该字段。
     public var alarmEnabled: Bool
-    /// 共享 wire 协议版本；旧任务为 1，新规则任务为 2。
+    /// 共享 wire 协议版本；旧任务为 1，固定周期间隔任务为 2，规则重复任务为 3。
     public var scheduleVersion: Int
+    /// v3 重复规则，例如 `D:3`、`W:2:135`、`M:1:L`；旧任务与一次性任务为 nil。
+    public var repeatRule: String?
+    /// v3 提醒方式；只有同时设置了提醒时间才允许存在。
+    public var reminderMode: String?
 
     public init(
         id: UUID = UUID(),
@@ -300,7 +311,9 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         recurrence: TaskRecurrence = .once,
         repeatEveryDays: Int? = nil,
         alarmEnabled: Bool = false,
-        scheduleVersion: Int? = nil
+        scheduleVersion: Int? = nil,
+        repeatRule: String? = nil,
+        reminderMode: String? = nil
     ) throws {
         let normalizedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedTitle.isEmpty else { throw TaskValidationError.emptyTitle }
@@ -319,15 +332,48 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         let normalizedReminderDate = reminderDate.map { calendar.startOfDay(for: $0) }
         // 无开始日期的任务只能是旧语义 v1；v2 必须带开始日期。
         let resolvedScheduleVersion = scheduleVersion ?? (normalizedStart == nil ? 1 : 2)
-        guard (1...2).contains(resolvedScheduleVersion) else {
+        guard (1...3).contains(resolvedScheduleVersion) else {
             throw TaskValidationError.invalidRecurrence
         }
-        if resolvedScheduleVersion == 2, normalizedStart == nil {
+        if resolvedScheduleVersion >= 2, normalizedStart == nil {
             throw TaskValidationError.invalidDates
         }
         let resolvedRepeatDays = repeatEveryDays ?? recurrence.periodDays
-        guard resolvedRepeatDays == recurrence.periodDays else {
-            throw TaskValidationError.invalidRecurrence
+        // 规则字符串按协议原样校验，不能修正首尾空白或大小写。
+        let resolvedRule = repeatRule
+        if resolvedScheduleVersion >= 3 {
+            guard resolvedRepeatDays == 1 else {
+                throw TaskValidationError.invalidRecurrence
+            }
+            guard !alarmEnabled else {
+                throw TaskValidationError.invalidAlarm
+            }
+            if recurrence.isRepeating {
+                guard recurrence == .daily,
+                      let resolvedRule,
+                      SchedulePattern(raw: resolvedRule) != nil else {
+                    throw TaskValidationError.invalidRepeatRule
+                }
+            } else {
+                guard resolvedRule == nil else {
+                    throw TaskValidationError.invalidRepeatRule
+                }
+            }
+        } else {
+            guard resolvedRepeatDays == recurrence.periodDays else {
+                throw TaskValidationError.invalidRecurrence
+            }
+            guard resolvedRule == nil, reminderMode == nil else {
+                throw TaskValidationError.invalidRepeatRule
+            }
+        }
+        if let reminderMode {
+            let allowedModes = ["silent", "sound", "vibrate", "both"]
+            guard resolvedScheduleVersion >= 3,
+                  reminderTime != nil,
+                  allowedModes.contains(reminderMode) else {
+                throw TaskValidationError.invalidReminderMode
+            }
         }
         // 旧协议中 daily 的 end 与 start 相同或为空都表示没有系列截止。
         if resolvedScheduleVersion == 1,
@@ -377,6 +423,34 @@ public struct TodoTask: Identifiable, Codable, Equatable, Sendable {
         self.repeatEveryDays = resolvedRepeatDays
         self.alarmEnabled = alarmEnabled
         self.scheduleVersion = resolvedScheduleVersion
+        self.repeatRule = resolvedScheduleVersion >= 3 ? resolvedRule : nil
+        self.reminderMode = self.reminderTime == nil ? nil : reminderMode
+    }
+
+    /// v3 规则重复任务：当天有效，进度由规则而不是固定天数推进。
+    public var usesSchedulePattern: Bool {
+        scheduleVersion >= 3 && recurrence.isRepeating
+    }
+
+    /// 旧编辑器不提供 v3 规则与提醒方式入口；冲突参数必须报错，不能静默降级或改周期。
+    func validateLegacyEdit(
+        startDate: Date?,
+        recurrence: TaskRecurrence,
+        alarmEnabled: Bool
+    ) throws {
+        guard scheduleVersion >= 3 else { return }
+        guard startDate != nil, !alarmEnabled else {
+            throw TaskValidationError.invalidPatternEdit
+        }
+        if repeatRule != nil {
+            guard recurrence == .daily else {
+                throw TaskValidationError.invalidPatternEdit
+            }
+        } else {
+            guard recurrence == .once else {
+                throw TaskValidationError.invalidPatternEdit
+            }
+        }
     }
 
     /// 编辑时保留旧 v1 重复任务的兼容语义：截止日等于原开始日表示“无系列截止”。

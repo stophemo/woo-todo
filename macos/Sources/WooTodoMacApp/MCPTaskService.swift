@@ -109,6 +109,15 @@ final class MCPTaskService {
                 "type": ["string", "null"],
                 "description": "显式提醒日期，格式 YYYY-MM-DD（Asia/Shanghai）；有提醒时间时可替代任务日期，没有提醒时间时不能单独使用。重复任务以它为系列首次通知日：早于任务日期表示提前提醒，等于或晚于任务日期表示首期提醒日，之后按重复周期推进",
             ],
+            "repeatRule": [
+                "type": "string",
+                "description": "v3 重复规则：CN_WORKDAY、D:n、W:n:digits、M:n:1..31|L、Y:n:MM-DD；n 为 1–99 且无前导零。提供后任务升级为 v3，repeatEveryDays 固定为 1",
+            ],
+            "reminderMode": [
+                "type": "string",
+                "enum": ["silent", "sound", "vibrate", "both"],
+                "description": "v3 提醒方式；只有设置 reminderTime 时可用，省略表示不指定",
+            ],
         ]
 
         return [
@@ -202,6 +211,8 @@ final class MCPTaskService {
                     ],
                     "repeatEveryDays": scheduleProperties["repeatEveryDays"]!,
                     "alarmEnabled": scheduleProperties["alarmEnabled"]!,
+                    "repeatRule": scheduleProperties["repeatRule"]!,
+                    "reminderMode": scheduleProperties["reminderMode"]!,
                 ],
                 required: ["title"],
             ),
@@ -243,6 +254,8 @@ final class MCPTaskService {
                     ],
                     "repeatEveryDays": scheduleProperties["repeatEveryDays"]!,
                     "alarmEnabled": scheduleProperties["alarmEnabled"]!,
+                    "repeatRule": scheduleProperties["repeatRule"]!,
+                    "reminderMode": scheduleProperties["reminderMode"]!,
                 ],
                 required: ["taskId"],
             ),
@@ -707,13 +720,31 @@ final class MCPTaskService {
         let title = try requiredString(arguments, "title")
         var schedule = try scheduleArguments(arguments)
         schedule.startDate = schedule.startDate ?? calendar.startOfDay(for: now())
-        let recurrence = try recurrenceArgument(arguments, default: .once)
+        var recurrence = try recurrenceArgument(arguments, default: .once)
+        let repeatRule = try optionalProtocolString(arguments, "repeatRule")
+        let reminderMode = try optionalProtocolString(arguments, "reminderMode")
+        let alarmEnabled = try booleanArgument(arguments, "alarmEnabled", default: false)
+        let usesV3 = repeatRule != nil || reminderMode != nil
+        if usesV3 {
+            guard schedule.startDate != nil else {
+                throw MCPToolError(message: "v3 重复规则需要任务日期")
+            }
+            guard !alarmEnabled else {
+                throw MCPToolError(message: "v3 规则任务不能启用系统闹钟")
+            }
+            if repeatRule != nil {
+                if arguments.keys.contains("recurrence"), recurrence != .daily {
+                    throw MCPToolError(message: "提供 repeatRule 时 recurrence 必须为 daily")
+                }
+                recurrence = .daily
+            }
+        }
         let repeatEveryDays = try repeatEveryDaysArgument(
             arguments,
             recurrence: recurrence,
-            default: recurrence.periodDays
+            default: usesV3 ? 1 : recurrence.periodDays,
+            advanced: usesV3
         )
-        let alarmEnabled = try booleanArgument(arguments, "alarmEnabled", default: false)
         let categories = try normalizedCategories()
 
         // 先校验任务本身，避免校验失败时留下新建标签。
@@ -727,7 +758,9 @@ final class MCPTaskService {
             recurrence: recurrence,
             repeatEveryDays: repeatEveryDays,
             alarmEnabled: alarmEnabled,
-            scheduleVersion: 2
+            scheduleVersion: usesV3 ? 3 : 2,
+            repeatRule: repeatRule,
+            reminderMode: reminderMode
         )
 
         let originalTag = try optionalString(arguments, "tag")
@@ -754,7 +787,9 @@ final class MCPTaskService {
             recurrence: recurrence,
             repeatEveryDays: repeatEveryDays,
             alarmEnabled: alarmEnabled,
-            scheduleVersion: 2
+            scheduleVersion: usesV3 ? 3 : 2,
+            repeatRule: repeatRule,
+            reminderMode: reminderMode
         )
         try repository.save(task)
         notifyChange()
@@ -787,6 +822,7 @@ final class MCPTaskService {
             [
                 "title", "tag", "startDate", "endDate", "reminderTime", "reminderDate",
                 "recurrence", "repeatEveryDays", "alarmEnabled",
+                "repeatRule", "reminderMode",
             ].contains($0)
         }) else {
             throw MCPToolError(message: "没有需要更新的字段")
@@ -817,16 +853,49 @@ final class MCPTaskService {
         }
         let schedule = (startDate: scheduleStart, endDate: scheduleEnd)
 
-        let recurrence = keys.contains("recurrence")
+        let hasRuleArgument = keys.contains("repeatRule")
+        let hasModeArgument = keys.contains("reminderMode")
+        let requestedRule = hasRuleArgument
+            ? try optionalProtocolString(arguments, "repeatRule")
+            : existing.repeatRule
+        let requestedMode = hasModeArgument
+            ? try optionalProtocolString(arguments, "reminderMode")
+            : existing.reminderMode
+        let usesV3 = existing.scheduleVersion >= 3
+            || requestedRule != nil
+            || requestedMode != nil
+        var recurrence = keys.contains("recurrence")
             ? try recurrenceArgument(arguments, default: existing.recurrence)
             : existing.recurrence
+        if usesV3 {
+            if keys.contains("recurrence"), recurrence.isRepeating, recurrence != .daily {
+                throw MCPToolError(message: "v3 规则任务的 recurrence 必须为 daily")
+            }
+            let existingPattern = existing.repeatRule != nil
+            if existingPattern, !recurrence.isRepeating, !hasRuleArgument {
+                throw MCPToolError(
+                    message: "v3 规则任务改为一次性时必须同时传 repeatRule=null"
+                )
+            }
+            if !recurrence.isRepeating, requestedRule != nil {
+                throw MCPToolError(message: "repeatRule 非空时 recurrence 必须为 daily")
+            }
+            if recurrence.isRepeating, requestedRule == nil {
+                throw MCPToolError(message: "v3 重复任务需要 repeatRule")
+            }
+        }
         guard !recurrence.isRepeating || schedule.startDate != nil else {
             throw MCPToolError(message: "重复任务必须设置任务日期")
+        }
+        if usesV3, recurrence.isRepeating {
+            // v3 只区分一次性和规则重复，具体周期完全由 repeatRule 决定。
+            recurrence = .daily
         }
         let repeatEveryDays = try repeatEveryDaysArgument(
             arguments,
             recurrence: recurrence,
-            default: recurrence.periodDays
+            default: usesV3 ? 1 : recurrence.periodDays,
+            advanced: usesV3
         )
         var reminder = existing.reminderTime
         var explicitlySetReminderTime = false
@@ -864,14 +933,36 @@ final class MCPTaskService {
         let alarmRequested = keys.contains("alarmEnabled")
             ? try booleanArgument(arguments, "alarmEnabled", default: false)
             : nil
-        let alarmEnabled = alarmRequested ?? (reminder == nil ? false : existing.alarmEnabled)
+        var alarmEnabled = alarmRequested ?? (reminder == nil ? false : existing.alarmEnabled)
         if alarmEnabled, reminder == nil {
             throw MCPToolError(message: "alarmEnabled=true 时必须设置 reminderTime")
         }
+        if usesV3 {
+            guard schedule.startDate != nil else {
+                throw MCPToolError(message: "v3 任务必须有任务日期")
+            }
+            guard !alarmEnabled else {
+                throw MCPToolError(message: "v3 规则任务不能启用系统闹钟")
+            }
+            if hasModeArgument, requestedMode != nil, reminder == nil {
+                throw MCPToolError(message: "设置 reminderMode 时需要同时设置 reminderTime")
+            }
+        }
+        let resolvedRule: String?
+        if usesV3, recurrence.isRepeating {
+            guard let rule = requestedRule else {
+                throw MCPToolError(message: "v3 重复任务需要 repeatRule")
+            }
+            resolvedRule = rule
+        } else {
+            resolvedRule = nil
+        }
+        let resolvedMode = usesV3 && reminder != nil ? requestedMode : nil
+        if usesV3 { alarmEnabled = false }
         // 无开始日期的旧任务保持 v1，避免写出协议不允许的 v2 正文。
         let desiredScheduleVersion = schedule.startDate == nil
             ? 1
-            : max(existing.scheduleVersion, 2)
+            : (usesV3 ? 3 : max(existing.scheduleVersion, 2))
 
         // 先用未分类占位校验标题、日期和提醒，再解析可能新建的标签。
         _ = try TodoTask(
@@ -891,7 +982,9 @@ final class MCPTaskService {
             recurrence: recurrence,
             repeatEveryDays: repeatEveryDays,
             alarmEnabled: alarmEnabled,
-            scheduleVersion: desiredScheduleVersion
+            scheduleVersion: desiredScheduleVersion,
+            repeatRule: resolvedRule,
+            reminderMode: resolvedMode
         )
 
         var categoryID = existing.categoryID
@@ -919,6 +1012,8 @@ final class MCPTaskService {
             || existing.repeatEveryDays != repeatEveryDays
             || existing.alarmEnabled != alarmEnabled
             || existing.scheduleVersion != desiredScheduleVersion
+            || existing.repeatRule != resolvedRule
+            || existing.reminderMode != resolvedMode
         let date = now()
         existing.title = title
         existing.categoryID = categoryID
@@ -930,6 +1025,8 @@ final class MCPTaskService {
         existing.repeatEveryDays = repeatEveryDays
         existing.alarmEnabled = alarmEnabled
         existing.scheduleVersion = desiredScheduleVersion
+        existing.repeatRule = resolvedRule
+        existing.reminderMode = resolvedMode
         if changed {
             existing.updatedAt = date
             try repository.save(existing)
@@ -1390,7 +1487,8 @@ final class MCPTaskService {
     private func repeatEveryDaysArgument(
         _ arguments: [String: Any],
         recurrence: TaskRecurrence,
-        default defaultValue: Int
+        default defaultValue: Int,
+        advanced: Bool = false
     ) throws -> Int {
         let value = try integerArgument(
             arguments,
@@ -1398,6 +1496,12 @@ final class MCPTaskService {
             default: defaultValue,
             range: 1...7
         )
+        if advanced {
+            guard value == 1 else {
+                throw MCPToolError(message: "v3 规则任务的 repeatEveryDays 固定为 1")
+            }
+            return 1
+        }
         guard value == 1 || value == 7 else {
             throw MCPToolError(message: "repeatEveryDays 只能是 1 或 7")
         }
@@ -1469,6 +1573,8 @@ final class MCPTaskService {
             "repeatEveryDays": task.repeatEveryDays,
             "alarmEnabled": task.alarmEnabled,
             "scheduleVersion": task.scheduleVersion,
+            "repeatRule": task.repeatRule ?? NSNull(),
+            "reminderMode": task.reminderMode ?? NSNull(),
             "tag": TaskCategory.resolveName(
                 id: task.categoryID,
                 categories: categories,
@@ -1693,6 +1799,19 @@ final class MCPTaskService {
         }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// 协议字段必须保留原始文本，交回模型/SchedulePattern 严格校验；
+    /// 不能像普通用户输入那样 trim 后静默修正坏规则。
+    private func optionalProtocolString(
+        _ arguments: [String: Any],
+        _ key: String
+    ) throws -> String? {
+        guard let raw = arguments[key], !(raw is NSNull) else { return nil }
+        guard let value = raw as? String else {
+            throw MCPToolError(message: "\(key) 必须是字符串")
+        }
+        return value
     }
 
     private func requiredUUID(_ arguments: [String: Any], _ key: String) throws -> UUID {

@@ -3,7 +3,7 @@ package com.wootodo.reminder
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.wootodo.WooTodoApplication
+import com.wootodo.data.TaskRepositoryProvider
 import com.wootodo.domain.TaskDateRules
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,7 +22,8 @@ class PlanningReminderReceiver : BroadcastReceiver() {
                 return@launch
             }
             try {
-                val repository = (appContext as WooTodoApplication).taskRepository
+                val repository = (appContext as? TaskRepositoryProvider)?.taskRepository
+                if (repository == null) return@launch
                 val tomorrow = handledDate.plusDays(1)
                 val summary = DailyDigestText.summary(repository.previewTasksOn(tomorrow), tomorrow)
                 NotificationHelper.showPlanningReminder(appContext, summary)

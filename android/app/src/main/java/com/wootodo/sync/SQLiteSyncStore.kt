@@ -1159,6 +1159,8 @@ private fun removeMatchingTrashRows(
         AND IFNULL(CAST(schedule_version AS TEXT), '') = ?
         AND repeat_every_days = ?
         AND alarm_enabled = ?
+        AND IFNULL(repeat_rule, '') = IFNULL(?, '')
+        AND IFNULL(reminder_mode, '') = IFNULL(?, '')
         """.trimIndent(),
         arrayOf(
             task.seriesId,
@@ -1175,6 +1177,8 @@ private fun removeMatchingTrashRows(
             task.scheduleVersion?.toString() ?: "",
             task.repeatEveryDays.toString(),
             if (task.alarmEnabled) "1" else "0",
+            task.repeatRule ?: "",
+            task.reminderMode ?: "",
         ),
     )
 }
@@ -1192,6 +1196,8 @@ private fun liveTaskMatches(database: SQLiteDatabase, task: TaskEntity): Boolean
         AND IFNULL(CAST(schedule_version AS TEXT), '') = ?
         AND repeat_every_days = ?
         AND alarm_enabled = ?
+        AND IFNULL(repeat_rule, '') = IFNULL(?, '')
+        AND IFNULL(reminder_mode, '') = IFNULL(?, '')
     """.trimIndent()
     return database.query(
         "tasks",
@@ -1212,6 +1218,8 @@ private fun liveTaskMatches(database: SQLiteDatabase, task: TaskEntity): Boolean
             payload.scheduleVersion?.toString() ?: "",
             payload.repeatEveryDays.toString(),
             if (payload.alarmEnabled) "1" else "0",
+            payload.repeatRule ?: "",
+            payload.reminderMode ?: "",
         ),
         null,
         null,
@@ -1375,7 +1383,7 @@ private fun Cursor.toTaskEntity(): TaskEntity {
         "month" -> start?.let { YearMonth.from(it).atEndOfMonth() }
         else -> null
     }
-    val end = if (scheduleVersion == TaskScheduleRules.VERSION && start != null) {
+    val end = if (TaskScheduleRules.isNewSchedule(scheduleVersion) && start != null) {
         deadline
     } else {
         when {
@@ -1392,6 +1400,12 @@ private fun Cursor.toTaskEntity(): TaskEntity {
     }
     val alarmEnabled = getColumnIndex("alarm_enabled").let { index ->
         index >= 0 && getInt(index) != 0
+    }
+    val repeatRule = getColumnIndex("repeat_rule").let { index ->
+        if (index < 0 || isNull(index)) null else getString(index)
+    }
+    val reminderMode = getColumnIndex("reminder_mode").let { index ->
+        if (index < 0 || isNull(index)) null else getString(index)
     }
     val parsedReminderDate = getColumnIndexOrThrow("reminder_date").let { index ->
         if (isNull(index)) null else LocalDate.parse(getString(index))
@@ -1422,10 +1436,12 @@ private fun Cursor.toTaskEntity(): TaskEntity {
         scheduleVersion = scheduleVersion,
         repeatEveryDays = repeatEveryDays,
         alarmEnabled = alarmEnabled,
+        repeatRule = repeatRule,
+        reminderMode = reminderMode,
     )
 }
 
-private fun TaskEntity.toContentValues(): ContentValues = ContentValues(18).apply {
+private fun TaskEntity.toContentValues(): ContentValues = ContentValues(20).apply {
     put("id", id)
     put("series_id", seriesId)
     put("title", title)
@@ -1447,12 +1463,14 @@ private fun TaskEntity.toContentValues(): ContentValues = ContentValues(18).appl
     if (scheduleVersion == null) putNull("schedule_version") else put("schedule_version", scheduleVersion)
     put("repeat_every_days", repeatEveryDays)
     put("alarm_enabled", if (alarmEnabled) 1 else 0)
+    if (repeatRule == null) putNull("repeat_rule") else put("repeat_rule", repeatRule)
+    if (reminderMode == null) putNull("reminder_mode") else put("reminder_mode", reminderMode)
 }
 
 fun TaskEntity.toWirePayload(): TaskInstancePayload {
-    val v2 = scheduleVersion == TaskScheduleRules.VERSION
+    val structured = TaskScheduleRules.isNewSchedule(scheduleVersion)
     val start = startDate ?: endDate
-    val end = if (v2) endDate else endDate ?: startDate
+    val end = if (structured) endDate else endDate ?: startDate
     return TaskInstancePayload(
         id = id,
         seriesId = seriesId,
@@ -1477,6 +1495,8 @@ fun TaskEntity.toWirePayload(): TaskInstancePayload {
         scheduleVersion = scheduleVersion,
         repeatEveryDays = repeatEveryDays,
         alarmEnabled = alarmEnabled,
+        repeatRule = repeatRule,
+        reminderMode = reminderMode,
     )
 }
 
@@ -1485,7 +1505,7 @@ fun TaskInstancePayload.toTaskEntity(): TaskEntity {
     require(sortOrder <= Int.MAX_VALUE) { "sortOrder 超出 Android 范围" }
     val start = periodStart?.let(LocalDate::parse)
     val deadline = deadlineDate?.let(LocalDate::parse)
-    val v2 = scheduleVersion == TaskScheduleRules.VERSION
+    val v2 = TaskScheduleRules.isNewSchedule(scheduleVersion)
     val defaultEnd = when (timeType) {
         WireTimeType.DAY -> start
         WireTimeType.WEEK -> start?.plusDays(6)
@@ -1530,6 +1550,8 @@ fun TaskInstancePayload.toTaskEntity(): TaskEntity {
         scheduleVersion = scheduleVersion,
         repeatEveryDays = repeatEveryDays,
         alarmEnabled = alarmEnabled,
+        repeatRule = repeatRule,
+        reminderMode = reminderMode,
     )
 }
 

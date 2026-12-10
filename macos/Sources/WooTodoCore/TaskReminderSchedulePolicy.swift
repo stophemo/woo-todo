@@ -45,12 +45,21 @@ public enum TaskReminderSchedulePolicy {
         })
         // 结算器和提醒共用同一条 series 的停用规则：最新成员改成 once/无日期后，
         // 旧的历史重复实例不能再产生投影或真实提醒。
+        let groupedTasks = Dictionary(grouping: tasks, by: \.seriesID)
         let seriesList = reminderSeries(
-            from: tasks,
+            from: groupedTasks,
             deletedTaskIDs: deletedTaskIDs,
             calendar: calendar
         )
+        let patternSeriesList = groupedTasks.values.compactMap {
+            PatternReminderSeries(
+                group: $0,
+                deletedTaskIDs: deletedTaskIDs,
+                calendar: calendar
+            )
+        }
         let activeAnchorIDs = Set(seriesList.map(\.anchor.id))
+            .union(patternSeriesList.map(\.anchor.id))
 
         func addCandidate(_ task: TodoTask, fireDate: Date) {
             guard task.status == .pending,
@@ -87,6 +96,19 @@ public enum TaskReminderSchedulePolicy {
             if task.recurrence.isRepeating && !activeAnchorIDs.contains(task.id) {
                 continue
             }
+            // v3 锚点可能不是规则发生日（例如周五首期配 W:2:13），
+            // 它只用于确定相位，不能作为真实提醒投递。
+            if task.scheduleVersion >= 3,
+               task.recurrence.isRepeating,
+               let start = task.startDate,
+               let series = patternSeriesList.first(where: { $0.anchor.id == task.id }),
+               !series.pattern.matches(
+                   anchor: series.patternAnchor,
+                   date: start,
+                   calendar: calendar
+               ) {
+                continue
+            }
             addCandidate(task, fireDate: fireDate)
         }
 
@@ -97,6 +119,66 @@ public enum TaskReminderSchedulePolicy {
             value: windowDays,
             to: today
         ) else { return sorted(candidates) }
+
+        for series in patternSeriesList {
+            guard !deletedTaskIDs.contains(series.anchor.id) else { continue }
+            let offset = series.reminderOffsetDays ?? 0
+            let searchDay = calendar.date(
+                byAdding: .day,
+                value: -abs(offset),
+                to: today
+            ) ?? today
+            var lowerBound = calendar.date(
+                byAdding: .day,
+                value: 1,
+                to: series.anchorStart
+            ) ?? series.anchorStart
+            if series.anchor.status != .pending {
+                let settlementDay = calendar.startOfDay(
+                    for: series.anchor.completedAt ?? series.anchor.updatedAt
+                )
+                if let afterSettlement = calendar.date(
+                    byAdding: .day,
+                    value: 1,
+                    to: settlementDay
+                ) {
+                    lowerBound = max(lowerBound, afterSettlement)
+                }
+            }
+            let scanStart = max(lowerBound, searchDay)
+            guard var start = series.pattern.onOrAfter(
+                anchor: series.patternAnchor,
+                date: scanStart,
+                calendar: calendar
+            ) else { continue }
+            if series.hasTombstone(before: start, in: deletedTaskIDs) { continue }
+            let lastStart = calendar.date(
+                byAdding: .day,
+                value: max(0, -offset),
+                to: horizonDay
+            ) ?? horizonDay
+            while start <= lastStart {
+                if let deadline = series.seriesDeadline, start > deadline { break }
+                let occurrenceID = RecurringTaskSettler.occurrenceID(
+                    seriesID: series.anchor.seriesID,
+                    startDate: start
+                )
+                guard !deletedTaskIDs.contains(occurrenceID) else { break }
+                if start >= lowerBound,
+                   let occurrence = series.occurrence(at: start),
+                   let triggerDate = occurrence.reminderDate ?? occurrence.startDate,
+                   calendar.startOfDay(for: triggerDate) <= horizonDay,
+                   let fireDate = fireDate(for: occurrence) {
+                    addCandidate(occurrence, fireDate: fireDate)
+                }
+                guard let next = series.pattern.onOrAfter(
+                    anchor: series.patternAnchor,
+                    date: calendar.date(byAdding: .day, value: 1, to: start) ?? start,
+                    calendar: calendar
+                ), next > start else { break }
+                start = next
+            }
+        }
 
         for series in seriesList {
             // 锚点本身被删除时整条序列停止，不能从历史继续推进。
@@ -195,18 +277,19 @@ public enum TaskReminderSchedulePolicy {
     /// 每个 series 只保留开始日期最新的重复实例作为锚点；最新成员一旦改成
     /// once/无日期就关闭整条序列。锚点被删除时也不再生效。
     private static func reminderSeries(
-        from tasks: [TodoTask],
+        from groupedTasks: [UUID: [TodoTask]],
         deletedTaskIDs: Set<UUID>,
         calendar: Calendar
     ) -> [ReminderSeries] {
-        Dictionary(grouping: tasks, by: \.seriesID).values.compactMap { group in
+        groupedTasks.values.compactMap { group in
             let sortedByUpdate = group.sorted {
                 isOrderedBefore($0, $1, startFirst: false, calendar: calendar)
             }
             guard let latestOverall = sortedByUpdate.last,
                   !deletedTaskIDs.contains(latestOverall.id),
                   latestOverall.recurrence.isRepeating,
-                  latestOverall.startDate != nil else { return nil }
+                  latestOverall.startDate != nil,
+                  latestOverall.scheduleVersion < 3 else { return nil }
 
             let sortedByStart = group.filter {
                 $0.recurrence.isRepeating && $0.startDate != nil
@@ -231,6 +314,143 @@ public enum TaskReminderSchedulePolicy {
         if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt }
         if !startFirst && lhsStart != rhsStart { return lhsStart < rhsStart }
         return lhs.id.uuidString.lowercased() < rhs.id.uuidString.lowercased()
+    }
+
+    /// v3 规则系列的内存投影。规则锚点取同规则最早的真实实例，
+    /// 每期提醒日始终是“本期开始日 + 相对首期的固定天数”。
+    private struct PatternReminderSeries {
+        let anchor: TodoTask
+        let pattern: SchedulePattern
+        let patternAnchor: Date
+        let anchorStart: Date
+        let seriesDeadline: Date?
+        let reminderOffsetDays: Int?
+        let calendar: Calendar
+
+        init?(
+            group: [TodoTask],
+            deletedTaskIDs: Set<UUID>,
+            calendar: Calendar
+        ) {
+            let sortedByUpdate = group.sorted {
+                TaskReminderSchedulePolicy.isOrderedBefore(
+                    $0,
+                    $1,
+                    startFirst: false,
+                    calendar: calendar
+                )
+            }
+            guard let latestOverall = sortedByUpdate.last,
+                  !deletedTaskIDs.contains(latestOverall.id),
+                  latestOverall.scheduleVersion >= 3,
+                  latestOverall.recurrence.isRepeating,
+                  latestOverall.startDate != nil,
+                  let rule = latestOverall.repeatRule,
+                  let parsed = SchedulePattern(raw: rule) else { return nil }
+            let candidates = group.filter {
+                !deletedTaskIDs.contains($0.id)
+                    && $0.scheduleVersion >= 3
+                    && $0.recurrence.isRepeating
+                    && $0.repeatRule == rule
+                    && $0.startDate != nil
+            }
+            guard let anchor = candidates.max(by: {
+                guard let lhs = $0.startDate, let rhs = $1.startDate else { return false }
+                return calendar.startOfDay(for: lhs) < calendar.startOfDay(for: rhs)
+            }), let anchorStartRaw = anchor.startDate else {
+                return nil
+            }
+            let anchorStart = calendar.startOfDay(for: anchorStartRaw)
+            guard let earliest = candidates.min(by: {
+                guard let lhs = $0.startDate, let rhs = $1.startDate else { return false }
+                return calendar.startOfDay(for: lhs) < calendar.startOfDay(for: rhs)
+            }), let earliestRaw = earliest.startDate else { return nil }
+            let patternAnchor = calendar.startOfDay(for: earliestRaw)
+            let deadline = anchor.endDate.map { calendar.startOfDay(for: $0) }
+            if let deadline, deadline < anchorStart { return nil }
+            // 提醒相位与结算保持一致：优先使用首期实例的提醒日，首期没有时
+            // 才退回最新实例，避免两端从不同实例推导相对偏移。
+            let offset: Int?
+            if let earliestReminder = earliest.reminderDate {
+                offset = calendar.dateComponents(
+                    [.day],
+                    from: patternAnchor,
+                    to: calendar.startOfDay(for: earliestReminder)
+                ).day
+            } else if let latestReminder = anchor.reminderDate {
+                offset = calendar.dateComponents(
+                    [.day],
+                    from: anchorStart,
+                    to: calendar.startOfDay(for: latestReminder)
+                ).day
+            } else {
+                offset = nil
+            }
+            self.anchor = anchor
+            self.pattern = parsed
+            self.patternAnchor = patternAnchor
+            self.anchorStart = anchorStart
+            self.seriesDeadline = deadline
+            self.reminderOffsetDays = offset
+            self.calendar = calendar
+        }
+
+        func occurrence(at start: Date) -> TodoTask? {
+            let reminderDate = reminderOffsetDays.flatMap {
+                calendar.date(byAdding: .day, value: $0, to: start)
+            }
+            return try? TodoTask(
+                id: RecurringTaskSettler.occurrenceID(
+                    seriesID: anchor.seriesID,
+                    startDate: start
+                ),
+                seriesID: anchor.seriesID,
+                title: anchor.title,
+                categoryID: anchor.categoryID,
+                startDate: start,
+                endDate: seriesDeadline,
+                sortIndex: anchor.sortIndex,
+                createdAt: anchor.createdAt,
+                updatedAt: anchor.updatedAt,
+                reminderTime: anchor.reminderTime,
+                reminderDate: reminderDate,
+                recurrence: .daily,
+                repeatEveryDays: 1,
+                alarmEnabled: false,
+                scheduleVersion: 3,
+                repeatRule: anchor.repeatRule,
+                reminderMode: anchor.reminderMode
+            )
+        }
+
+        func hasTombstone(
+            before start: Date,
+            in deletedTaskIDs: Set<UUID>
+        ) -> Bool {
+            guard !deletedTaskIDs.isEmpty else { return false }
+            guard var cursor = pattern.onOrAfter(
+                anchor: patternAnchor,
+                date: calendar.date(byAdding: .day, value: 1, to: anchorStart) ?? anchorStart,
+                calendar: calendar
+            ) else { return false }
+            while cursor < start {
+                if deletedTaskIDs.contains(
+                    RecurringTaskSettler.occurrenceID(
+                        seriesID: anchor.seriesID,
+                        startDate: cursor
+                    )
+                ) {
+                    return true
+                }
+                guard let next = pattern.onOrAfter(
+                    anchor: patternAnchor,
+                    date: calendar.date(byAdding: .day, value: 1, to: cursor) ?? cursor,
+                    calendar: calendar
+                ), next > cursor else { return false }
+                cursor = next
+            }
+            return false
+        }
     }
 
     private struct ReminderSeries {

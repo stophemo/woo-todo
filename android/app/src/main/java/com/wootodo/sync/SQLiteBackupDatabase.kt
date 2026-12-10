@@ -212,11 +212,11 @@ private fun readState(sqlite: SQLiteDatabase): BackupDatabaseState = sqlite.rawQ
     )
 }
 
-private fun TaskEntity.toContentValues(): ContentValues = ContentValues(18).apply {
+private fun TaskEntity.toContentValues(): ContentValues = ContentValues(20).apply {
     put("id", id)
     put("series_id", seriesId)
     put("title", title)
-    put("time_type", if (scheduleVersion == TaskScheduleRules.VERSION || startDate != null || endDate != null) "day" else "someday")
+    put("time_type", if (TaskScheduleRules.isNewSchedule(scheduleVersion) || startDate != null || endDate != null) "day" else "someday")
     if (startDate == null) putNull("target_date") else put("target_date", startDate.toString())
     put("quest_line", categoryId)
     put("status", status.rawValue)
@@ -231,6 +231,8 @@ private fun TaskEntity.toContentValues(): ContentValues = ContentValues(18).appl
     if (scheduleVersion == null) putNull("schedule_version") else put("schedule_version", scheduleVersion)
     put("repeat_every_days", repeatEveryDays)
     put("alarm_enabled", if (alarmEnabled) 1 else 0)
+    if (repeatRule == null) putNull("repeat_rule") else put("repeat_rule", repeatRule)
+    if (reminderMode == null) putNull("reminder_mode") else put("reminder_mode", reminderMode)
 }
 
 private fun Cursor.toTaskEntity(): TaskEntity {
@@ -250,7 +252,7 @@ private fun Cursor.toTaskEntity(): TaskEntity {
         "month" -> start?.let { YearMonth.from(it).atEndOfMonth() }
         else -> null
     }
-    val end = if (scheduleVersion == TaskScheduleRules.VERSION && start != null) {
+    val end = if (TaskScheduleRules.isNewSchedule(scheduleVersion) && start != null) {
         deadline
     } else {
         when {
@@ -267,6 +269,12 @@ private fun Cursor.toTaskEntity(): TaskEntity {
     }
     val alarmEnabled = getColumnIndex("alarm_enabled").let { index ->
         index >= 0 && getInt(index) != 0
+    }
+    val repeatRule = getColumnIndex("repeat_rule").let { index ->
+        if (index < 0 || isNull(index)) null else getString(index)
+    }
+    val reminderMode = getColumnIndex("reminder_mode").let { index ->
+        if (index < 0 || isNull(index)) null else getString(index)
     }
     val parsedReminderDate = getColumnIndexOrThrow("reminder_date").let { index ->
         if (isNull(index)) null else LocalDate.parse(getString(index))
@@ -297,6 +305,8 @@ private fun Cursor.toTaskEntity(): TaskEntity {
         scheduleVersion = scheduleVersion,
         repeatEveryDays = repeatEveryDays,
         alarmEnabled = alarmEnabled,
+        repeatRule = repeatRule,
+        reminderMode = reminderMode,
     )
 }
 

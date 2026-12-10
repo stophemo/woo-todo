@@ -15,6 +15,13 @@ public enum TaskDateState {
             return task.endDate
         }
         let startDay = calendar.startOfDay(for: start)
+        // v3 规则任务只在当天有效；下一期由规则决定，不按固定周期顺延。
+        if task.scheduleVersion >= 3 {
+            if let cutoff = task.endDate.map({ calendar.startOfDay(for: $0) }) {
+                return min(cutoff, startDay)
+            }
+            return startDay
+        }
         let span = max(task.recurrence.periodDays, 1)
         guard let naturalEnd = calendar.date(
             byAdding: .day,

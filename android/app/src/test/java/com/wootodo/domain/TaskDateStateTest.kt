@@ -2,6 +2,7 @@ package com.wootodo.domain
 
 import java.time.LocalDate
 import java.time.ZoneId
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -61,6 +62,23 @@ class TaskDateStateTest {
 
         assertTrue(TaskDateState.isRelevantOn(task, today))
         assertFalse(TaskDateState.isActiveOn(task, today))
+    }
+
+    @Test
+    fun `v3 每日规则当前实例只覆盖当天而不延续到次日`() {
+        val task = task(startDate = today).copy(
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+            repeatRule = "D:1",
+            reminderMode = "sound",
+        )
+
+        assertEquals(today, TaskDateState.occurrenceEndDate(task))
+        assertTrue(TaskDateState.isActiveOn(task, today))
+        assertFalse(TaskDateState.isActiveOn(task, today.plusDays(1)))
+        assertFalse(TaskDateState.isOverdue(task, today))
+        assertTrue(TaskDateState.isOverdue(task, today.plusDays(1)))
+        assertTrue(TaskDateState.isRelevantOn(task, today.plusDays(1)))
     }
 
     @Test

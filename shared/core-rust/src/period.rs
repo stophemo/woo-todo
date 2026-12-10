@@ -3,6 +3,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::model::{Recurrence, TimeType, TodoTask};
+use crate::schedule_pattern::RepeatPattern;
 
 pub fn today_shanghai() -> NaiveDate {
     let offset = FixedOffset::east_opt(8 * 60 * 60).expect("UTC+8 必须有效");
@@ -49,7 +50,10 @@ pub fn occurrence_end(task: &TodoTask) -> Option<NaiveDate> {
     }
     let natural_end = match task.time_type {
         TimeType::Day => {
-            let span = if task.is_schedule_v2() {
+            // v3 单期只在开始日当天有效，不能因为旧字段或客户端差异拉长窗口。
+            let span = if task.is_schedule_v3() {
+                1
+            } else if task.is_schedule_v2() {
                 i64::from(task.repeat_every_days)
             } else {
                 1
@@ -91,8 +95,13 @@ pub fn is_active_on(task: &TodoTask, reference_date: NaiveDate) -> bool {
     }
 }
 
-/// 下一期开始日。新协议按 1/7 天推进；周/月旧正文继续按自然周期推进。
+/// 下一期开始日。v3 严格按 repeatRule 推进；v2 按 1/7 天推进；
+/// 周/月旧正文继续按自然周期推进。
 pub fn next_occurrence_start(task: &TodoTask, start: NaiveDate) -> Option<NaiveDate> {
+    if task.is_schedule_v3() {
+        let rule = RepeatPattern::parse(task.repeat_rule.as_deref()?).ok()?;
+        return rule.on_or_after(start, start.checked_add_signed(Duration::days(1))?);
+    }
     if task.is_schedule_v2() && task.time_type == TimeType::Day {
         return start.checked_add_signed(Duration::days(i64::from(task.repeat_every_days)));
     }
@@ -110,6 +119,11 @@ pub fn occurrence_reminder_date(
     occurrence_start: NaiveDate,
 ) -> Option<NaiveDate> {
     let reminder = task.reminder_date?;
+    if task.is_schedule_v3() {
+        // v3 提醒按发生日加固定偏移，不能沿用旧版“系列通知相位”跳跃逻辑。
+        let offset = reminder.signed_duration_since(series_start);
+        return occurrence_start.checked_add_signed(offset);
+    }
     if reminder < series_start {
         let shift = occurrence_start.signed_duration_since(series_start);
         return reminder.checked_add_signed(shift);
@@ -136,6 +150,13 @@ pub fn next_occurrence_after(
 ) -> Option<NaiveDate> {
     if settled_day <= series_start {
         return Some(series_start);
+    }
+    if task.is_schedule_v3() {
+        let rule = RepeatPattern::parse(task.repeat_rule.as_deref()?).ok()?;
+        return rule.on_or_after(
+            series_start,
+            settled_day.checked_add_signed(Duration::days(1))?,
+        );
     }
     if task.is_schedule_v2() && task.time_type == TimeType::Day {
         let interval = i64::from(task.repeat_every_days.max(1));

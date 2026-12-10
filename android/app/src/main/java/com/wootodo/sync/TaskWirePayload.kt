@@ -66,6 +66,8 @@ data class TaskInstancePayload(
     val scheduleVersion: Int? = null,
     val repeatEveryDays: Int = 1,
     val alarmEnabled: Boolean = false,
+    val repeatRule: String? = null,
+    val reminderMode: String? = null,
 ) : TaskWirePayload
 
 data class TombstonePayload(

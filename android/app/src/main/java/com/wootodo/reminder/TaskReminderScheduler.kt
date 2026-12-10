@@ -5,7 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import com.wootodo.WooTodoApplication
+import com.wootodo.data.TaskRepositoryProvider
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskDateRules
 import com.wootodo.domain.TaskRecurrence
@@ -29,6 +29,9 @@ object TaskReminderPolicy {
      *
      * 提醒日期与 occurrence 相互独立：可以提前、当天或延后，重复任务也不会因为
      * 提醒日期晚于单日实例而被丢弃；序列截止日只限制后续 occurrence 的起点。
+     *
+     * reminderMode 只描述通知呈现方式，不是提醒开关。v3 允许省略它（缺失与
+     * null 等价）；只要有 reminderTime，就沿用普通通知投递，不请求全屏。
      */
     fun triggerAt(task: Task, zoneId: ZoneId = TaskDateRules.zoneId): Instant? {
         if (task.status != TaskStatus.PENDING) return null
@@ -70,10 +73,16 @@ object TaskReminderScheduler {
         }
     }
 
-    suspend fun scheduleAll(context: Context, now: Instant = Instant.now()) {
+    suspend fun scheduleAll(
+        context: Context,
+        now: Instant = Instant.now(),
+        replayMissedGenerations: Boolean = false,
+    ) {
         val appContext = context.applicationContext
         mutex.withLock {
-            val snapshot = (appContext as WooTodoApplication).taskRepository.scheduleSnapshot()
+            val repository = (appContext as? TaskRepositoryProvider)?.taskRepository
+                ?: return@withLock
+            val snapshot = repository.scheduleSnapshot()
             val prefs = preferences(appContext)
             val storedTriggers = prefs.getStringSet(KEY_IDS, emptySet()).orEmpty()
                 .mapNotNull { taskId ->
@@ -103,6 +112,53 @@ object TaskReminderScheduler {
                 editor.putLong(triggerKey(alarm.taskId), alarm.triggerMillis)
             }
             editor.apply()
+
+            // 仅系统重启后补排：重启会清空 AlarmManager，过去 12 小时内已排但
+            // 尚未消费的 generation 需要再唤醒一次。常规刷新（编辑、同步、打开
+            // 应用）绝不重放，避免同一通知被反复投递。
+            if (replayMissedGenerations) {
+                TaskReminderPlanner.missedGenerations(
+                    tasks = snapshot.tasks,
+                    storedTriggers = reconciliation.scheduledTriggers,
+                    now = now,
+                    deletedTaskIds = snapshot.deletedTaskIds,
+                ).forEach { alarm ->
+                    scheduleAlarm(appContext, alarm)
+                }
+            }
+
+            // 任务编辑/完成/删除后撤掉旧 occurrence 的通知；重启/改时区后
+            // 把仍在有效期内的推迟重新交给 AlarmManager。
+            val sessionStore = TaskReminderSessionStore(appContext)
+            val resolvers = mutableMapOf<Long, TaskReminderResolver>()
+            val removed = sessionStore.reconcile { session ->
+                if (ReminderSessionPolicy.isExpired(session, now)) {
+                    return@reconcile false
+                }
+                val grace = ReminderSessionPolicy.resolverGraceMillis(session)
+                val resolver = resolvers.getOrPut(grace) {
+                    TaskReminderResolver(
+                        tasks = snapshot.tasks,
+                        deletedTaskIds = snapshot.deletedTaskIds,
+                        lateGraceMillis = grace,
+                    )
+                }
+                val resolved = resolver.resolveByTrigger(
+                    taskId = session.taskId,
+                    expectedTriggerMillis = session.triggerMillis,
+                    now = now,
+                ) ?: resolver.resolveReplacementFor(
+                    taskId = session.taskId,
+                    expectedTriggerMillis = session.triggerMillis,
+                    now = now,
+                )
+                ReminderSessionPolicy.isCurrent(session, resolved?.task)
+            }
+            removed.forEach { session ->
+                NotificationHelper.cancelTaskReminder(appContext, session)
+                TaskReminderSnoozeScheduler.cancel(appContext, session.token)
+            }
+            TaskReminderSnoozeScheduler.reconcile(appContext, sessionStore.all())
         }
     }
 
@@ -145,11 +201,10 @@ object TaskReminderScheduler {
     }
 
     /**
-     * 只有用户开启闹钟且系统允许精确闹钟时才使用 setAlarmClock；否则保持普通提醒。
-     * 精确闹钟额外保留一个晚一分钟的普通闹钟：权限被撤销时系统会取消精确闹钟，
-     * 普通闹钟仍在，receiver 会因权限缺失自动改用普通通知 channel。
-     * setAlarmClock 抛 SecurityException 时也回退到普通闹钟，并同步更新
-     * PendingIntent 的闹钟标记，避免投递时误用闹钟 channel。
+     * v3 显式提醒方式使用 setExactAndAllowWhileIdle：精确到点但不显示系统闹钟
+     * 图标，也不申请新权限。没有精确权限、或权限在排程后被撤销时使用普通
+     * setAndAllowWhileIdle；精确闹钟另排一条晚一分钟的普通兜底，系统撤销权限
+     * 会取消精确闹钟但不会取消这条兜底。旧 alarmEnabled 仍优先 setAlarmClock。
      */
     private fun scheduleAlarm(context: Context, alarm: TaskReminderAlarm) {
         val manager = alarmManager(context)
@@ -171,6 +226,22 @@ object TaskReminderScheduler {
                 return
             } catch (_: SecurityException) {
                 // 权限刚被撤销，继续走普通提醒。
+            }
+        } else if (alarm.useExactAlarm) {
+            manager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                triggerMillis + ALARM_BACKUP_DELAY_MILLIS,
+                pendingIntent(context, alarm.taskId, triggerMillis, backup = true),
+            )
+            try {
+                manager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerMillis,
+                    pendingIntent(context, alarm.taskId, triggerMillis),
+                )
+                return
+            } catch (_: SecurityException) {
+                // 权限刚被撤销：系统已取消精确闹钟，保留普通兜底并立即降级。
             }
         }
         // 普通模式下不能留下上一次精确闹钟的兜底，否则会多一次无意义唤醒。

@@ -62,6 +62,9 @@ jobs:
       - name: 校验共享契约
         run: npm run validate:contracts
 
+      - name: 校验中国工作日历生成物
+        run: npm run validate:work-calendar
+
       - name: 验证跨端加密向量
         run: npm run test:crypto
 

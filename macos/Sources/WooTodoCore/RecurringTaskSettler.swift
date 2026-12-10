@@ -54,6 +54,21 @@ public enum RecurringTaskSettler {
                   latestOverall.recurrence.isRepeating,
                   latestOverall.startDate != nil else { continue }
 
+            if latestOverall.scheduleVersion >= 3 {
+                settlePatternSeries(
+                    seriesID: seriesID,
+                    liveTasks: liveTasks,
+                    latest: latestOverall,
+                    todayStart: todayStart,
+                    now: now,
+                    deletedTaskIDs: deletedTaskIDs,
+                    tasksByID: &tasksByID,
+                    occurrenceKeys: &occurrenceKeys,
+                    calendar: calendar
+                )
+                continue
+            }
+
             let sortedByStart = seriesTasks.filter {
                 $0.recurrence.isRepeating && $0.startDate != nil
             }.sorted {
@@ -222,6 +237,140 @@ public enum RecurringTaskSettler {
             updatedTasks: updatedTasks,
             createdTasks: createdTasks
         )
+    }
+
+    /// v3 规则系列结算。模式锚点取同规则最早的真实实例，保留原始月日相位；
+    /// 日历未知或规则无法解析时整条系列保持不动，绝不降级成固定周期。
+    private static func settlePatternSeries(
+        seriesID: UUID,
+        liveTasks: [TodoTask],
+        latest: TodoTask,
+        todayStart: Date,
+        now: Date,
+        deletedTaskIDs: Set<UUID>,
+        tasksByID: inout [UUID: TodoTask],
+        occurrenceKeys: inout Set<String>,
+        calendar: Calendar
+    ) {
+        guard let rule = latest.repeatRule,
+              let pattern = SchedulePattern(raw: rule),
+              let latestStartRaw = latest.startDate else { return }
+        let latestStart = calendar.startOfDay(for: latestStartRaw)
+        let anchorCandidates = liveTasks.compactMap { task -> TodoTask? in
+            guard task.scheduleVersion >= 3,
+                  task.recurrence.isRepeating,
+                  task.repeatRule == rule,
+                  task.startDate != nil else { return nil }
+            return task
+        }
+        guard let anchor = anchorCandidates.min(by: {
+            guard let lhs = $0.startDate, let rhs = $1.startDate else { return false }
+            return calendar.startOfDay(for: lhs) < calendar.startOfDay(for: rhs)
+        }), let anchorStartRaw = anchor.startDate else { return }
+        let anchorStart = calendar.startOfDay(for: anchorStartRaw)
+        let cutoff = latest.endDate.map { calendar.startOfDay(for: $0) }
+
+        let settlementDay: Date?
+        if latest.status == .pending {
+            settlementDay = nil
+        } else {
+            settlementDay = calendar.startOfDay(for: latest.completedAt ?? latest.updatedAt)
+        }
+        var lowerBound = max(todayStart, calendar.date(byAdding: .day, value: 1, to: latestStart) ?? latestStart)
+        if let settlementDay,
+           let afterSettlement = calendar.date(byAdding: .day, value: 1, to: settlementDay) {
+            lowerBound = max(lowerBound, afterSettlement)
+        }
+        guard let currentStart = pattern.onOrAfter(
+            anchor: anchorStart,
+            date: lowerBound,
+            calendar: calendar
+        ) else { return }
+
+        // 更早的 pending v3 实例统一记为过期，避免同一系列同时存在多期。
+        for task in liveTasks
+        where task.status == .pending && task.scheduleVersion >= 3 && task.recurrence.isRepeating {
+            guard let rawStart = task.startDate else { continue }
+            let start = calendar.startOfDay(for: rawStart)
+            // 今天这一期不能因为下一期在别的日期就被误判为过期；
+            // 只放弃严格早于今天的 pending 实例。
+            guard start < todayStart,
+                  start < currentStart,
+                  cutoff == nil || start <= cutoff! else { continue }
+            pass(task, expiration: min(start, todayStart), tasksByID: &tasksByID)
+        }
+
+        if latest.status == .pending, latestStart < todayStart {
+            pass(latest, expiration: min(latestStart, todayStart), tasksByID: &tasksByID)
+        }
+
+        guard currentStart == todayStart else { return }
+        if let cutoff, currentStart > cutoff { return }
+        guard currentStart > latestStart else { return }
+
+        // 从锚点之后逐期检查已删除的 occurrence，遇到即终止整条序列。
+        if !deletedTaskIDs.isEmpty {
+            var cursor = pattern.onOrAfter(
+                anchor: anchorStart,
+                date: calendar.date(byAdding: .day, value: 1, to: latestStart) ?? latestStart,
+                calendar: calendar
+            )
+            while let occurrence = cursor, occurrence <= currentStart {
+                if deletedTaskIDs.contains(occurrenceID(seriesID: seriesID, startDate: occurrence)) {
+                    return
+                }
+                guard let next = pattern.onOrAfter(
+                    anchor: anchorStart,
+                    date: calendar.date(byAdding: .day, value: 1, to: occurrence) ?? occurrence,
+                    calendar: calendar
+                ), next > occurrence else { return }
+                cursor = next
+            }
+        }
+
+        let nextID = occurrenceID(seriesID: seriesID, startDate: currentStart)
+        if deletedTaskIDs.contains(nextID) { return }
+        let key = occurrenceKey(seriesID: seriesID, startDate: currentStart)
+        if tasksByID[nextID] != nil || occurrenceKeys.contains(key) { return }
+
+        var reminderOffset: Int?
+        if let anchorReminder = anchor.reminderDate {
+            reminderOffset = calendar.dateComponents(
+                [.day],
+                from: anchorStart,
+                to: calendar.startOfDay(for: anchorReminder)
+            ).day
+        } else if let latestReminder = latest.reminderDate {
+            reminderOffset = calendar.dateComponents(
+                [.day],
+                from: latestStart,
+                to: calendar.startOfDay(for: latestReminder)
+            ).day
+        }
+        let nextReminderDate = reminderOffset.flatMap {
+            calendar.date(byAdding: .day, value: $0, to: currentStart)
+        }
+        guard let nextTask = try? TodoTask(
+            id: nextID,
+            seriesID: seriesID,
+            title: latest.title,
+            categoryID: latest.categoryID,
+            startDate: currentStart,
+            endDate: cutoff,
+            sortIndex: latest.sortIndex,
+            createdAt: now,
+            updatedAt: now,
+            reminderTime: latest.reminderTime,
+            reminderDate: nextReminderDate,
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            alarmEnabled: false,
+            scheduleVersion: 3,
+            repeatRule: rule,
+            reminderMode: latest.reminderMode
+        ) else { return }
+        tasksByID[nextID] = nextTask
+        occurrenceKeys.insert(key)
     }
 
     private static func isOrderedBefore(

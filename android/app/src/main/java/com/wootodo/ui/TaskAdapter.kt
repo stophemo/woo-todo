@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.wootodo.R
+import com.wootodo.domain.SchedulePattern
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskCategories
 import com.wootodo.domain.TaskCategory
@@ -212,15 +213,17 @@ internal class TaskAdapter(
             add(itemViewContextString(R.string.task_overdue_days, days))
         }
         if (task.recurrence == TaskRecurrence.DAILY) {
-            add(
-                itemViewContextString(
+            val repeatLabel = task.repeatRule
+                ?.let(SchedulePattern::parse)
+                ?.label()
+                ?: itemViewContextString(
                     if (task.repeatEveryDays >= WEEKLY_REPEAT_EVERY_DAYS) {
                         R.string.repeat_weekly
                     } else {
                         R.string.repeat_daily
                     },
-                ),
-            )
+                )
+            add(repeatLabel)
         }
         task.reminderTime?.let { time ->
             val reminderDate = task.reminderDate ?: task.startDate ?: today

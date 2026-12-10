@@ -104,6 +104,28 @@ object RecurringTaskSettler {
             it.id.equals(activeMember.id, ignoreCase = true)
         } ?: return
         val latestStart = latest.startDate ?: return
+        if (latest.scheduleVersion == TaskScheduleRules.ADVANCED_VERSION) {
+            // 规则相位始终以系列首期为锚点。当前实例可能落在短月（例如 31 日
+            // 夹紧成 2 月 28 日），若拿它重新作为 anchor，每 3 个月等规则会永久
+            // 漂移到 28/30 日。历史成员仍在库里时取同规则的最早起点。
+            val seriesAnchorStart = liveTasks
+                .filter { it.repeatRule == latest.repeatRule }
+                .mapNotNull { it.startDate }
+                .minOrNull()
+                ?: latestStart
+            settleAdvancedSeries(
+                latest = latest,
+                latestStart = latestStart,
+                seriesAnchorStart = seriesAnchorStart,
+                liveTasks = liveTasks,
+                tasksById = tasksById,
+                occurrenceKeys = occurrenceKeys,
+                deleted = deleted,
+                today = today,
+                now = now,
+            )
+            return
+        }
         val interval = repeatInterval(latest)
         val cutoff = seriesCutoff(latest)
 
@@ -176,6 +198,157 @@ object RecurringTaskSettler {
             occurrenceKeys = occurrenceKeys,
             deleted = deleted,
         )
+    }
+
+    /**
+     * v3 高级规则结算。
+     *
+     * 规则只匹配当日，因此旧实例的 occurrence 窗口就是 startDate 当天；已过期
+     * 的 pending 先 PASS，再按规则定位今天。若今天不是发生日就不落库，工作日
+     * 序列也不会把周五的实例延续到周末。
+     *
+     * 工作日日历未知时 [SchedulePattern.onOrAfter] 返回 null，此时什么都不改，
+     * 等日历可用后继续；绝不能把未知年份猜成周一至周五，也不能因此停掉序列。
+     */
+    private fun settleAdvancedSeries(
+        latest: TaskEntity,
+        latestStart: LocalDate,
+        seriesAnchorStart: LocalDate,
+        liveTasks: List<TaskEntity>,
+        tasksById: MutableMap<String, TaskEntity>,
+        occurrenceKeys: MutableSet<String>,
+        deleted: Set<String>,
+        today: LocalDate,
+        now: Long,
+    ) {
+        val pattern = latest.repeatRule?.let(SchedulePattern::parse) ?: return
+        val cutoff = latest.endDate
+        val settledDay = if (latest.status == TaskStatus.PENDING) {
+            null
+        } else {
+            latest.settledAt?.let { settledAt ->
+                java.time.Instant.ofEpochMilli(settledAt)
+                    .atZone(TaskDateRules.zoneId)
+                    .toLocalDate()
+            }
+        }
+        // 今天及以前最近的一期。起点必须晚于当前 anchor，且不能重新生成
+        // 完成/放弃当天的那一期。settledDay 可能晚于 anchor，用于跨过迟到完成
+        // 已经覆盖的日期。
+        val lowerBound = maxOf(
+            today,
+            latestStart.plusDays(1),
+            settledDay?.plusDays(1) ?: today,
+        )
+        val current = pattern.onOrAfter(seriesAnchorStart, lowerBound) ?: return
+
+        // 多端/断点可能留下多个 pending：更早的实例统一记过期，只保留最新一期。
+        liveTasks.forEach { task ->
+            if (task.recurrence != TaskRecurrence.DAILY) return@forEach
+            if (task.status != TaskStatus.PENDING) return@forEach
+            val start = task.startDate ?: return@forEach
+            val redundant = start.isBefore(latestStart) ||
+                (start == latestStart && task.id != latest.id)
+            if (!redundant) return@forEach
+            passTask(tasksById, task, minOf(start, today))
+        }
+
+        if (latest.status == TaskStatus.PENDING && today.isAfter(latestStart)) {
+            passTask(tasksById, latest, latestStart)
+        }
+
+        if (current != today) return
+        if (!today.isAfter(latestStart)) return
+        if (cutoff != null && today.isAfter(cutoff)) return
+        if (hasAdvancedTombstoneBarrier(
+                latest = latest,
+                seriesAnchorStart = seriesAnchorStart,
+                latestStart = latestStart,
+                current = current,
+                pattern = pattern,
+                deleted = deleted,
+            )
+        ) {
+            return
+        }
+
+        createAdvancedIfMissing(
+            latest = latest,
+            latestStart = latestStart,
+            start = current,
+            cutoff = cutoff,
+            now = now,
+            tasksById = tasksById,
+            occurrenceKeys = occurrenceKeys,
+            deleted = deleted,
+        )
+    }
+
+    private fun createAdvancedIfMissing(
+        latest: TaskEntity,
+        latestStart: LocalDate,
+        start: LocalDate,
+        cutoff: LocalDate?,
+        now: Long,
+        tasksById: MutableMap<String, TaskEntity>,
+        occurrenceKeys: MutableSet<String>,
+        deleted: Set<String>,
+    ): TaskEntity? {
+        val id = occurrenceId(latest.seriesId, start)
+        if (id.lowercase() in deleted) return null
+        tasksById[id]?.let { return it }
+        val key = occurrenceKey(latest.seriesId, start)
+        if (key in occurrenceKeys) return null
+
+        // v3 提醒按发生日加固定偏移；这里只保存下一期的提醒日期，不能沿用
+        // 旧版的“系列通知相位”跳跃逻辑。
+        val reminderOffsetDays = latest.reminderDate?.let { reminderDate ->
+            ChronoUnit.DAYS.between(latestStart, reminderDate)
+        }
+        val reminderDate = reminderOffsetDays?.let(start::plusDays)
+        val created = TaskEntity(
+            id = id,
+            seriesId = latest.seriesId,
+            title = latest.title,
+            categoryId = latest.categoryId,
+            startDate = start,
+            endDate = cutoff,
+            status = TaskStatus.PENDING,
+            sortOrder = latest.sortOrder,
+            createdAt = now,
+            updatedAt = now,
+            settledAt = null,
+            reminderDate = reminderDate,
+            reminderTime = latest.reminderTime,
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+            repeatEveryDays = 1,
+            alarmEnabled = false,
+            repeatRule = latest.repeatRule,
+            reminderMode = latest.reminderMode,
+        )
+        tasksById[id] = created
+        occurrenceKeys += key
+        return created
+    }
+
+    private fun hasAdvancedTombstoneBarrier(
+        latest: TaskEntity,
+        seriesAnchorStart: LocalDate,
+        latestStart: LocalDate,
+        current: LocalDate,
+        pattern: SchedulePattern,
+        deleted: Set<String>,
+    ): Boolean {
+        if (deleted.isEmpty() || !current.isAfter(latestStart)) return false
+        var cursor = pattern.onOrAfter(seriesAnchorStart, latestStart.plusDays(1)) ?: return false
+        var steps = 0
+        while (!cursor.isAfter(current) && steps < MAX_ADVANCED_OCCURRENCE_SCAN) {
+            if (occurrenceId(latest.seriesId, cursor).lowercase() in deleted) return true
+            steps += 1
+            cursor = pattern.onOrAfter(seriesAnchorStart, cursor.plusDays(1)) ?: return false
+        }
+        return false
     }
 
     private fun createIfMissing(
@@ -315,4 +488,7 @@ object RecurringTaskSettler {
 
     private fun occurrenceKey(seriesId: String, startDate: LocalDate): String =
         "${seriesId.lowercase()}|$startDate"
+
+    /** 防御损坏规则导致的无限墓碑扫描；正常规则每期只走一步。 */
+    private const val MAX_ADVANCED_OCCURRENCE_SCAN = 100_000
 }

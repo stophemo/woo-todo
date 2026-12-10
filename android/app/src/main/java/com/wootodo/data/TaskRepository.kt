@@ -93,6 +93,8 @@ class TaskRepository(
                 scheduleVersion = draft.scheduleVersion,
                 repeatEveryDays = repeatEveryDays,
                 alarmEnabled = draft.alarmEnabled,
+                repeatRule = draft.repeatRule,
+                reminderMode = draft.reminderMode,
             ),
         )
         return id
@@ -124,6 +126,8 @@ class TaskRepository(
                 scheduleVersion = draft.scheduleVersion,
                 repeatEveryDays = repeatEveryDays,
                 alarmEnabled = draft.alarmEnabled,
+                repeatRule = draft.repeatRule,
+                reminderMode = draft.reminderMode,
             ),
         )
     }
@@ -299,7 +303,7 @@ class TaskRepository(
         end: LocalDate?,
         scheduleVersion: Int?,
     ): Pair<LocalDate?, LocalDate?> {
-        if (scheduleVersion == TaskScheduleRules.VERSION) {
+        if (TaskScheduleRules.isNewSchedule(scheduleVersion)) {
             require(start != null) { "新日程必须设置任务日期" }
             if (end != null) {
                 require(!start.isAfter(end)) { "任务日期不能晚于结束日期" }
@@ -319,8 +323,11 @@ class TaskRepository(
             repeatEveryDays = draft.repeatEveryDays,
             alarmEnabled = draft.alarmEnabled,
             reminderTime = draft.reminderTime,
+            recurrence = draft.recurrence,
+            repeatRule = draft.repeatRule,
+            reminderMode = draft.reminderMode,
         )
-        if (draft.scheduleVersion == TaskScheduleRules.VERSION) {
+        if (TaskScheduleRules.isNewSchedule(draft.scheduleVersion)) {
             require(start != null) { "新日程必须设置任务日期" }
         }
         require(draft.recurrence != TaskRecurrence.DAILY || start != null) {
@@ -329,6 +336,7 @@ class TaskRepository(
         return TaskScheduleRules.normalizeRepeatEveryDays(
             draft.recurrence,
             draft.repeatEveryDays,
+            draft.scheduleVersion,
         )
     }
 

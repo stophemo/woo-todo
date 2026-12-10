@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -7,6 +7,7 @@ use crate::model::{Recurrence, TaskState, TimeType, TodoTask};
 use crate::period::{
     next_occurrence_after, next_occurrence_start, occurrence_id, occurrence_reminder_date,
 };
+use crate::schedule_pattern::RepeatPattern;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,9 +22,48 @@ pub struct NotificationPlan {
 }
 
 pub fn notification_plans(tasks: &[TodoTask]) -> Vec<NotificationPlan> {
-    let mut plans: Vec<NotificationPlan> = tasks.iter().filter_map(plan_for_task).collect();
+    // v3 的系列锚点可能落在规则之外（例如把首期放在周五，却使用
+    // `W:2:13`）。这样的真实实例只是相位种子，不是发生日，不能提醒。
+    let mut pattern_anchors: HashMap<(String, String), NaiveDate> = HashMap::new();
+    for task in tasks {
+        let (Some(start), Some(rule)) = (task.period_start, task.repeat_rule.as_deref()) else {
+            continue;
+        };
+        if !task.is_schedule_v3() || task.recurrence != Recurrence::Repeat {
+            continue;
+        }
+        pattern_anchors
+            .entry((task.series_id.to_lowercase(), rule.to_owned()))
+            .and_modify(|anchor| *anchor = (*anchor).min(start))
+            .or_insert(start);
+    }
+    let mut plans: Vec<NotificationPlan> = tasks
+        .iter()
+        .filter(|task| is_v3_occurrence(task, &pattern_anchors))
+        .filter_map(plan_for_task)
+        .collect();
     sort_plans(&mut plans);
     plans
+}
+
+fn is_v3_occurrence(
+    task: &TodoTask,
+    pattern_anchors: &HashMap<(String, String), NaiveDate>,
+) -> bool {
+    if !task.is_schedule_v3() || task.recurrence != Recurrence::Repeat {
+        return true;
+    }
+    let (Some(start), Some(rule)) = (task.period_start, task.repeat_rule.as_deref()) else {
+        return false;
+    };
+    let Some(anchor) = pattern_anchors.get(&(task.series_id.to_lowercase(), rule.to_owned()))
+    else {
+        return false;
+    };
+    let Ok(pattern) = RepeatPattern::parse(rule) else {
+        return false;
+    };
+    pattern.on_or_after(*anchor, start) == Some(start)
 }
 
 /// 为系统级一次性通知补齐窗口内的重复实例。

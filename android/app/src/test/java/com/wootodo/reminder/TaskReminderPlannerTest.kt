@@ -707,6 +707,271 @@ class TaskReminderPlannerTest {
         assertFalse(reconciled.taskIdsToCancel.contains(current.id))
     }
 
+    @Test
+    fun `v3 非发生日锚点不排真实提醒且仍投影首个规则日`() {
+        val anchor = task(
+            startDate = LocalDate.of(2026, 7, 24),
+            reminderDate = LocalDate.of(2026, 7, 23),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+        ).copy(repeatRule = "W:2:13", reminderMode = "sound")
+        val now = Instant.parse("2026-07-24T00:00:00Z")
+
+        val alarms = TaskReminderPlanner.plan(listOf(anchor), now = now, zoneId = zone)
+
+        assertEquals(1, alarms.size)
+        assertEquals(
+            RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 8, 3)),
+            alarms.single().taskId,
+        )
+        assertEquals(
+            LocalDate.of(2026, 8, 2).atTime(19, 0).atZone(zone).toInstant(),
+            alarms.single().triggerAt,
+        )
+    }
+
+    @Test
+    fun `v3 未知年份的工作日不排程`() {
+        val anchor = task(
+            startDate = LocalDate.of(2099, 3, 1),
+            reminderDate = LocalDate.of(2099, 3, 1),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+        ).copy(repeatRule = "CN_WORKDAY", reminderMode = "both")
+
+        assertTrue(
+            TaskReminderPlanner.plan(
+                tasks = listOf(anchor),
+                now = Instant.parse("2099-03-01T00:00:00Z"),
+                zoneId = zone,
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `v3 工作日排程遵守调休上班和法定休假`() {
+        val beforeHoliday = task(
+            startDate = LocalDate.of(2026, 2, 27),
+            reminderDate = LocalDate.of(2026, 2, 27),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+        ).copy(repeatRule = "CN_WORKDAY", reminderMode = "sound")
+        val makeupAlarms = TaskReminderPlanner.plan(
+            tasks = listOf(beforeHoliday),
+            now = Instant.parse("2026-02-27T12:00:00Z"),
+            zoneId = zone,
+        )
+        assertEquals(
+            listOf(
+                beforeHoliday.id,
+                RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 2, 28)),
+            ),
+            makeupAlarms.map(TaskReminderAlarm::taskId),
+        )
+
+        val beforeQingming = task(
+            startDate = LocalDate.of(2026, 4, 3),
+            reminderDate = LocalDate.of(2026, 4, 3),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+        ).copy(repeatRule = "CN_WORKDAY", reminderMode = "sound")
+        val holidayAlarms = TaskReminderPlanner.plan(
+            tasks = listOf(beforeQingming),
+            now = Instant.parse("2026-04-03T12:00:00Z"),
+            zoneId = zone,
+        )
+        assertEquals(
+            listOf(
+                beforeQingming.id,
+                RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 4, 7)),
+            ),
+            holidayAlarms.map(TaskReminderAlarm::taskId),
+        )
+    }
+
+    @Test
+    fun `v3 非发生日旧 generation 对账时取消`() {
+        val anchor = task(
+            startDate = LocalDate.of(2026, 7, 24),
+            reminderDate = LocalDate.of(2026, 7, 23),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+        ).copy(repeatRule = "W:2:13", reminderMode = "sound")
+        val staleTrigger = LocalDate.of(2026, 7, 23)
+            .atTime(19, 0)
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
+
+        val result = TaskReminderPlanner.reconcile(
+            tasks = listOf(anchor),
+            storedTriggers = mapOf(anchor.id to staleTrigger),
+            now = Instant.parse("2026-07-24T00:00:00Z"),
+            zoneId = zone,
+        )
+
+        assertEquals(listOf(anchor.id), result.taskIdsToCancel)
+        assertFalse(anchor.id in result.scheduledTriggers)
+        assertEquals(
+            listOf(RecurringTaskSettler.occurrenceId(seriesId, LocalDate.of(2026, 8, 3))),
+            result.alarmsToSet.map(TaskReminderAlarm::taskId),
+        )
+    }
+
+    @Test
+    fun `v3 显式提醒方式使用精确闹钟且保留旧闹钟语义`() {
+        val v3 = task(
+            startDate = LocalDate.of(2026, 11, 20),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+        ).copy(repeatRule = "D:1", reminderMode = "both")
+        val now = Instant.parse("2026-11-20T00:00:00Z")
+
+        val exact = TaskReminderPlanner.plan(
+            tasks = listOf(v3),
+            now = now,
+            zoneId = zone,
+            exactAlarmAllowed = true,
+        )
+        val denied = TaskReminderPlanner.plan(
+            tasks = listOf(v3),
+            now = now,
+            zoneId = zone,
+            exactAlarmAllowed = false,
+        )
+        val legacyAlarm = task(
+            startDate = LocalDate.of(2026, 7, 21),
+            recurrence = TaskRecurrence.DAILY,
+        ).copy(alarmEnabled = true)
+        val legacy = TaskReminderPlanner.plan(
+            tasks = listOf(legacyAlarm),
+            now = beforeTrigger,
+            zoneId = zone,
+            exactAlarmAllowed = true,
+        )
+
+        assertTrue(exact.isNotEmpty())
+        assertTrue(exact.all { it.useExactAlarm && !it.useAlarmClock })
+        assertTrue(denied.none { it.useExactAlarm || it.useAlarmClock })
+        assertTrue(legacy.isNotEmpty())
+        assertTrue(legacy.all { it.useAlarmClock && !it.useExactAlarm })
+    }
+
+    @Test
+    fun `v3 未显式设置提醒方式时保持普通闹钟`() {
+        val v3 = task(
+            startDate = LocalDate.of(2026, 11, 20),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+        ).copy(repeatRule = "D:1", reminderMode = null)
+
+        val alarms = TaskReminderPlanner.plan(
+            tasks = listOf(v3),
+            now = Instant.parse("2026-11-20T00:00:00Z"),
+            zoneId = zone,
+            exactAlarmAllowed = true,
+        )
+
+        assertTrue(alarms.isNotEmpty())
+        assertTrue(alarms.none { it.useExactAlarm || it.useAlarmClock })
+    }
+
+    @Test
+    fun `重启只补排十二小时内已排未消费的 generation`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 21),
+            recurrence = TaskRecurrence.DAILY,
+        )
+        val trigger = Instant.parse("2026-07-21T11:00:00Z")
+        val stored = mapOf(current.id to trigger.toEpochMilli())
+
+        val replay = TaskReminderPlanner.missedGenerations(
+            tasks = listOf(current),
+            storedTriggers = stored,
+            now = trigger.plusSeconds(600),
+            zoneId = zone,
+        )
+        assertEquals(1, replay.size)
+        assertEquals(current.id, replay.single().taskId)
+        assertEquals(trigger, replay.single().triggerAt)
+        // 重复对账不会生成第二条补排。
+        assertEquals(
+            replay,
+            TaskReminderPlanner.missedGenerations(
+                tasks = listOf(current),
+                storedTriggers = stored,
+                now = trigger.plusSeconds(600),
+                zoneId = zone,
+            ),
+        )
+    }
+
+    @Test
+    fun `重启补排忽略超出窗口、未来或已失效的 generation`() {
+        val current = task(
+            startDate = LocalDate.of(2026, 7, 21),
+            recurrence = TaskRecurrence.DAILY,
+        )
+        val trigger = Instant.parse("2026-07-21T11:00:00Z")
+
+        assertTrue(
+            TaskReminderPlanner.missedGenerations(
+                tasks = listOf(current),
+                storedTriggers = mapOf(current.id to trigger.toEpochMilli()),
+                now = trigger.plusSeconds(13 * 60 * 60),
+                zoneId = zone,
+            ).isEmpty(),
+        )
+        assertTrue(
+            TaskReminderPlanner.missedGenerations(
+                tasks = listOf(current),
+                storedTriggers = mapOf(current.id to trigger.toEpochMilli()),
+                now = trigger.minusSeconds(60),
+                zoneId = zone,
+            ).isEmpty(),
+        )
+        assertTrue(
+            TaskReminderPlanner.missedGenerations(
+                tasks = listOf(current),
+                storedTriggers = mapOf(current.id to trigger.toEpochMilli()),
+                now = trigger.plusSeconds(60),
+                zoneId = zone,
+                deletedTaskIds = setOf(current.id),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `重启补排不复活 v3 非发生日实例`() {
+        val anchor = task(
+            startDate = LocalDate.of(2026, 7, 24),
+            reminderDate = LocalDate.of(2026, 7, 23),
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+        ).copy(repeatRule = "W:2:13", reminderMode = "sound")
+        val trigger = LocalDate.of(2026, 7, 23)
+            .atTime(19, 0)
+            .atZone(zone)
+            .toInstant()
+
+        assertTrue(
+            TaskReminderPlanner.missedGenerations(
+                tasks = listOf(anchor),
+                storedTriggers = mapOf(anchor.id to trigger.toEpochMilli()),
+                now = trigger.plusSeconds(60),
+                zoneId = zone,
+            ).isEmpty(),
+        )
+    }
+
     private fun task(
         startDate: LocalDate,
         endDate: LocalDate? = null,

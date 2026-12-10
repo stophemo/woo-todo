@@ -154,6 +154,66 @@ struct SQLiteSyncIntegrationTests {
         #expect(applied.endDate == date("2026-12-31T00:00:00+08:00"))
     }
 
+    @Test("v3 规则、提醒模式和缺省字段会同步并原样落地")
+    func patternFieldsEnterWirePayloadAndApply() async throws {
+        let configuration = syncConfiguration()
+        let source = try SQLiteTaskRepository(
+            path: ":memory:",
+            syncConfiguration: configuration
+        )
+        let task = try TodoTask(
+            title: "月末提醒",
+            categoryID: "main",
+            startDate: date("2026-01-31T00:00:00+08:00"),
+            endDate: nil,
+            createdAt: date("2026-01-31T08:00:00+08:00"),
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: date("2026-01-29T00:00:00+08:00"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31",
+            reminderMode: "both"
+        )
+        try source.save(task)
+
+        let operation = try #require(try await source.pendingOperations(limit: 10).first)
+        guard case .task(let payload) = try open(operation, configuration: configuration) else {
+            Issue.record("outbox 应为任务正文")
+            return
+        }
+        #expect(payload.scheduleVersion == 3)
+        // v3 的 repeatEveryDays=1 与 alarmEnabled=false 是协议缺省值，正文省略。
+        #expect(payload.repeatEveryDays == nil)
+        #expect(payload.repeatRule == "M:1:31")
+        #expect(payload.reminderMode == "both")
+        #expect(payload.alarmEnabled == nil)
+        #expect(payload.recurrence == .repeatRule)
+
+        let destination = try SQLiteTaskRepository(
+            path: ":memory:",
+            syncConfiguration: configuration
+        )
+        try await destination.applyRemoteOperations([
+            try remoteTaskOperation(
+                task,
+                kind: .upsert,
+                lamport: 1,
+                serverSequence: 1,
+                deviceID: "device-z",
+                configuration: configuration
+            ),
+        ], advancingCursorTo: 1)
+        let applied = try #require(try destination.fetchAll().first)
+        #expect(applied.scheduleVersion == 3)
+        #expect(applied.repeatEveryDays == 1)
+        #expect(applied.repeatRule == "M:1:31")
+        #expect(applied.reminderMode == "both")
+        #expect(applied.alarmEnabled == false)
+        #expect(applied.startDate == date("2026-01-31T00:00:00+08:00"))
+        #expect(applied.reminderDate == date("2026-01-29T00:00:00+08:00"))
+    }
+
     @Test("无日期提醒任务的提醒日期会进入 outbox 并在编辑后保留")
     func reminderDateEntersWirePayload() async throws {
         let configuration = syncConfiguration()
@@ -673,6 +733,41 @@ struct SQLiteSyncIntegrationTests {
         #expect(try repository.displayConfiguration() == localDefault)
     }
 
+    @Test("备份保留 v3 规则、提醒模式和首期锚点")
+    func backupRoundTripsPatternFields() throws {
+        let source = try SQLiteTaskRepository(path: ":memory:")
+        let task = try TodoTask(
+            title: "备份月末规则",
+            categoryID: TaskCategory.inboxID,
+            startDate: date("2026-01-31T00:00:00+08:00"),
+            endDate: nil,
+            createdAt: date("2026-01-31T08:00:00+08:00"),
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: date("2026-01-29T00:00:00+08:00"),
+            recurrence: .daily,
+            repeatEveryDays: 1,
+            scheduleVersion: 3,
+            repeatRule: "M:1:31",
+            reminderMode: "silent"
+        )
+        try source.save(task)
+        let payload = try #require(source.makeBackupPayloads().first)
+        #expect(payload.scheduleVersion == 3)
+        #expect(payload.repeatRule == "M:1:31")
+        #expect(payload.reminderMode == "silent")
+
+        let destination = try SQLiteTaskRepository(path: ":memory:")
+        try destination.restoreBackupPayloads([payload])
+        let restored = try #require(try destination.fetchAll().first)
+        #expect(restored.scheduleVersion == 3)
+        #expect(restored.repeatRule == "M:1:31")
+        #expect(restored.reminderMode == "silent")
+        #expect(restored.startDate == date("2026-01-31T00:00:00+08:00"))
+        #expect(restored.reminderDate == date("2026-01-29T00:00:00+08:00"))
+        #expect(restored.repeatEveryDays == 1)
+        #expect(restored.alarmEnabled == false)
+    }
+
     @Test("备份不能恢复到仅任务表为空但仍有删除历史的任务库")
     func backupRestoreRejectsResidualDeletionHistory() throws {
         let repository = try SQLiteTaskRepository(path: ":memory:")
@@ -712,7 +807,19 @@ struct SQLiteSyncIntegrationTests {
         let path = directory.appendingPathComponent("tasks.sqlite").path
         let configuration = syncConfiguration()
         let start = date("2026-07-15T08:00:00+08:00")
-        var edited = try makeTask(title: "等待修改", createdAt: start)
+        var edited = try TodoTask(
+            title: "等待修改",
+            categoryID: "main",
+            startDate: start,
+            endDate: nil,
+            createdAt: start,
+            reminderTime: try TaskReminderTime(hour: 9, minute: 0),
+            reminderDate: start,
+            recurrence: .daily,
+            scheduleVersion: 3,
+            repeatRule: "D:2",
+            reminderMode: "both"
+        )
         let deleted = try makeTask(
             title: "等待删除",
             createdAt: start.addingTimeInterval(1)
@@ -744,6 +851,9 @@ struct SQLiteSyncIntegrationTests {
             return
         }
         #expect(task.title == "密钥恢复前已修改")
+        #expect(task.scheduleVersion == 3)
+        #expect(task.repeatRule == "D:2")
+        #expect(task.reminderMode == "both")
         guard case .tombstone(let tombstone) = try open(
             recovered[1],
             configuration: configuration
@@ -2084,7 +2194,10 @@ private func remoteTaskOperation(
     case .pass: state = .pass
     }
     let recurrence: WireRecurrence = task.recurrence == .once ? .once : .repeatRule
-    let ranged = task.startDate != nil && task.endDate != nil
+    let modern = task.scheduleVersion >= 2
+    let ranged = modern
+        ? task.startDate != nil
+        : task.startDate != nil && task.endDate != nil
     let formatter = DateFormatter()
     formatter.calendar = Calendar(identifier: .gregorian)
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -2109,11 +2222,15 @@ private func remoteTaskOperation(
         settledAt: task.status == .pending
             ? nil
             : milliseconds(task.completedAt ?? task.updatedAt),
-        scheduleVersion: task.scheduleVersion >= 2 ? 2 : nil,
+        scheduleVersion: task.scheduleVersion >= 3
+            ? 3
+            : (task.scheduleVersion >= 2 ? 2 : nil),
         repeatEveryDays: task.scheduleVersion >= 2 && task.recurrence != .once
             ? task.repeatEveryDays
             : nil,
-        alarmEnabled: task.scheduleVersion >= 2 && task.alarmEnabled ? true : nil
+        alarmEnabled: task.scheduleVersion == 2 && task.alarmEnabled ? true : nil,
+        repeatRule: task.scheduleVersion >= 3 ? task.repeatRule : nil,
+        reminderMode: task.scheduleVersion >= 3 ? task.reminderMode : nil
     )
     let metadata = SyncAADMetadata(
         vaultId: configuration.vaultId,

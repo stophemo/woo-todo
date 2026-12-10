@@ -25,6 +25,8 @@ data class TaskEntity(
     val scheduleVersion: Int? = null,
     val repeatEveryDays: Int = TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
     val alarmEnabled: Boolean = false,
+    val repeatRule: String? = null,
+    val reminderMode: String? = null,
 )
 
 data class TrashedTaskEntity(
@@ -51,4 +53,6 @@ fun TaskEntity.toDomain(): Task =
         scheduleVersion = scheduleVersion,
         repeatEveryDays = repeatEveryDays,
         alarmEnabled = alarmEnabled,
+        repeatRule = repeatRule,
+        reminderMode = reminderMode,
     )

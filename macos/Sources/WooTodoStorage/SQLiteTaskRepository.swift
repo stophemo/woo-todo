@@ -173,7 +173,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 SELECT id, series_id, title, time_scope, tier, status,
                        recurrence_json, period_start, period_end, sort_index,
                        created_at, updated_at, completed_at, reminder_time,
-                       deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled
+                       deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode
                 FROM tasks
                 ORDER BY CASE tier
                     WHEN 'main' THEN 0
@@ -219,8 +219,8 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                         id, series_id, title, time_scope, tier, status,
                         recurrence_json, period_start, period_end, sort_index,
                         created_at, updated_at, completed_at, reminder_time,
-                        deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         series_id = excluded.series_id,
                         title = excluded.title,
@@ -238,7 +238,9 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                         reminder_date = excluded.reminder_date,
                         schedule_version = excluded.schedule_version,
                         repeat_every_days = excluded.repeat_every_days,
-                        alarm_enabled = excluded.alarm_enabled
+                        alarm_enabled = excluded.alarm_enabled,
+                        repeat_rule = excluded.repeat_rule,
+                        reminder_mode = excluded.reminder_mode
                     """
                 let statement = try prepare(sql)
                 defer { sqlite3_finalize(statement) }
@@ -287,7 +289,9 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                         } ?? .null,
                         .integer(Int64(task.scheduleVersion)),
                         .integer(Int64(task.repeatEveryDays)),
-                        .integer(task.alarmEnabled ? 1 : 0)
+                        .integer(task.alarmEnabled ? 1 : 0),
+                        task.repeatRule.map { .text($0) } ?? .null,
+                        task.reminderMode.map { .text($0) } ?? .null
                     ]
                     try bind(values, to: statement)
                     guard sqlite3_step(statement) == SQLITE_DONE else {
@@ -383,7 +387,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 SELECT id, series_id, title, time_scope, tier, status,
                        recurrence_json, period_start, period_end, sort_index,
                        created_at, updated_at, completed_at, reminder_time,
-                       deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, deleted_at
+                       deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode, deleted_at
                 FROM trash_tasks
                 ORDER BY deleted_at DESC, id ASC
                 """
@@ -435,7 +439,12 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 reminderTime: trashed.task.reminderTime,
                 reminderDate: trashed.task.reminderDate,
                 completedAt: nil,
-                recurrence: trashed.task.recurrence
+                recurrence: trashed.task.recurrence,
+                repeatEveryDays: trashed.task.repeatEveryDays,
+                alarmEnabled: trashed.task.alarmEnabled,
+                scheduleVersion: trashed.task.scheduleVersion,
+                repeatRule: trashed.task.repeatRule,
+                reminderMode: trashed.task.reminderMode
             )
 
             try execute("BEGIN IMMEDIATE TRANSACTION")
@@ -499,7 +508,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 SELECT id, series_id, title, time_scope, tier, status,
                        recurrence_json, period_start, period_end, sort_index,
                        created_at, updated_at, completed_at, reminder_time,
-                       deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled
+                       deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode
                 FROM tasks WHERE status IN ('completed', 'pass')
                 """
             )
@@ -878,7 +887,9 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 reminder_date TEXT,
                 schedule_version INTEGER NOT NULL DEFAULT 2,
                 repeat_every_days INTEGER NOT NULL DEFAULT 1,
-                alarm_enabled INTEGER NOT NULL DEFAULT 0
+                alarm_enabled INTEGER NOT NULL DEFAULT 0,
+                repeat_rule TEXT,
+                reminder_mode TEXT
             )
             """
         )
@@ -913,6 +924,12 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 "ALTER TABLE tasks ADD COLUMN alarm_enabled INTEGER NOT NULL DEFAULT 0"
             )
         }
+        if try !taskTableHasColumn("repeat_rule") {
+            try execute("ALTER TABLE tasks ADD COLUMN repeat_rule TEXT")
+        }
+        if try !taskTableHasColumn("reminder_mode") {
+            try execute("ALTER TABLE tasks ADD COLUMN reminder_mode TEXT")
+        }
         try execute(
             "CREATE INDEX IF NOT EXISTS idx_tasks_period ON tasks(time_scope, period_start, period_end)"
         )
@@ -939,6 +956,8 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 schedule_version INTEGER NOT NULL DEFAULT 1,
                 repeat_every_days INTEGER NOT NULL DEFAULT 1,
                 alarm_enabled INTEGER NOT NULL DEFAULT 0,
+                repeat_rule TEXT,
+                reminder_mode TEXT,
                 deleted_at REAL NOT NULL
             )
             """
@@ -966,6 +985,12 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             try execute(
                 "ALTER TABLE trash_tasks ADD COLUMN alarm_enabled INTEGER NOT NULL DEFAULT 0"
             )
+        }
+        if try !tableHasColumn("trash_tasks", columnName: "repeat_rule") {
+            try execute("ALTER TABLE trash_tasks ADD COLUMN repeat_rule TEXT")
+        }
+        if try !tableHasColumn("trash_tasks", columnName: "reminder_mode") {
+            try execute("ALTER TABLE trash_tasks ADD COLUMN reminder_mode TEXT")
         }
         try execute(
             "CREATE INDEX IF NOT EXISTS idx_trash_tasks_deleted_at ON trash_tasks(deleted_at)"
@@ -1470,7 +1495,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             SELECT id, series_id, title, time_scope, tier, status,
                    recurrence_json, period_start, period_end, sort_index,
                    created_at, updated_at, completed_at, reminder_time,
-                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled
+                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode
             FROM tasks
             ORDER BY created_at, id
             """
@@ -1981,7 +2006,8 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                        tasks.period_start, tasks.period_end, tasks.sort_index,
                        tasks.created_at, tasks.updated_at, tasks.completed_at,
                        tasks.reminder_time, tasks.deadline_date, tasks.reminder_date,
-                       tasks.schedule_version, tasks.repeat_every_days, tasks.alarm_enabled
+                       tasks.schedule_version, tasks.repeat_every_days, tasks.alarm_enabled,
+                       tasks.repeat_rule, tasks.reminder_mode
                 FROM tasks
                 INNER JOIN sync_deferred_upserts
                     ON sync_deferred_upserts.entity_id = lower(tasks.id)
@@ -2359,11 +2385,13 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             settledAt: settledAt,
             // v1 保持旧正文形状：不写 scheduleVersion / repeatEveryDays /
             // alarmEnabled 等新字段，避免未改动的旧任务被老客户端拒绝。
-            scheduleVersion: isScheduleV2 ? 2 : nil,
-            repeatEveryDays: isScheduleV2 && task.recurrence.isRepeating
+            scheduleVersion: isScheduleV2 ? task.scheduleVersion : nil,
+            repeatEveryDays: isScheduleV2 && task.scheduleVersion < 3 && task.recurrence.isRepeating
                 ? task.repeatEveryDays
                 : nil,
-            alarmEnabled: isScheduleV2 && task.alarmEnabled ? true : nil
+            alarmEnabled: isScheduleV2 && task.alarmEnabled ? true : nil,
+            repeatRule: task.scheduleVersion >= 3 ? task.repeatRule : nil,
+            reminderMode: task.scheduleVersion >= 3 ? task.reminderMode : nil
         )
     }
 
@@ -2677,7 +2705,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             SELECT id, series_id, title, time_scope, tier, status,
                    recurrence_json, period_start, period_end, sort_index,
                    created_at, updated_at, completed_at, reminder_time,
-                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled
+                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode
             FROM tasks
             WHERE status = 'pending'
             ORDER BY created_at, id
@@ -2911,7 +2939,9 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             recurrence: recurrence,
             repeatEveryDays: repeatDays,
             alarmEnabled: payload.alarmEnabled ?? false,
-            scheduleVersion: payload.scheduleVersion ?? 1
+            scheduleVersion: payload.scheduleVersion ?? 1,
+            repeatRule: payload.repeatRule,
+            reminderMode: payload.reminderMode
         )
     }
 
@@ -2927,8 +2957,8 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 id, series_id, title, time_scope, tier, status,
                 recurrence_json, period_start, period_end, sort_index,
                 created_at, updated_at, completed_at, reminder_time,
-                deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 series_id = excluded.series_id,
                 title = excluded.title,
@@ -2946,7 +2976,9 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
                 reminder_date = excluded.reminder_date,
                 schedule_version = excluded.schedule_version,
                 repeat_every_days = excluded.repeat_every_days,
-                alarm_enabled = excluded.alarm_enabled
+                alarm_enabled = excluded.alarm_enabled,
+                repeat_rule = excluded.repeat_rule,
+                reminder_mode = excluded.reminder_mode
             """
         )
         defer { sqlite3_finalize(statement) }
@@ -2972,6 +3004,8 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             .integer(Int64(task.scheduleVersion)),
             .integer(Int64(task.repeatEveryDays)),
             .integer(task.alarmEnabled ? 1 : 0),
+            task.repeatRule.map { .text($0) } ?? .null,
+            task.reminderMode.map { .text($0) } ?? .null,
         ], to: statement)
         guard sqlite3_step(statement) == SQLITE_DONE else { throw statementError() }
     }
@@ -2989,9 +3023,9 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             INSERT OR IGNORE INTO trash_tasks (
                 id, series_id, title, time_scope, tier, status, recurrence_json,
                 period_start, period_end, sort_index, created_at, updated_at,
-                completed_at, reminder_time, deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled,
+                completed_at, reminder_time, deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode,
                 deleted_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
         )
         defer { sqlite3_finalize(statement) }
@@ -3021,6 +3055,8 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             .integer(Int64(task.scheduleVersion)),
             .integer(Int64(task.repeatEveryDays)),
             .integer(task.alarmEnabled ? 1 : 0),
+            task.repeatRule.map { .text($0) } ?? .null,
+            task.reminderMode.map { .text($0) } ?? .null,
             .double(deletedAt.timeIntervalSince1970),
         ], to: statement)
         guard sqlite3_step(statement) == SQLITE_DONE else { throw statementError() }
@@ -3028,12 +3064,12 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
 
     private func decodeTrashedTask(from statement: OpaquePointer) throws -> TrashedTask {
         let task = try decodeTask(from: statement)
-        guard sqlite3_column_type(statement, 19) != SQLITE_NULL else {
+        guard sqlite3_column_type(statement, 21) != SQLITE_NULL else {
             throw SQLiteRepositoryError.invalidRecord("恢复快照缺少删除时间")
         }
         return TrashedTask(
             task: task,
-            deletedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 19))
+            deletedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 21))
         )
     }
 
@@ -3043,7 +3079,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             SELECT id, series_id, title, time_scope, tier, status,
                    recurrence_json, period_start, period_end, sort_index,
                    created_at, updated_at, completed_at, reminder_time,
-                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, deleted_at
+                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode, deleted_at
             FROM trash_tasks WHERE lower(id) = ? LIMIT 1
             """
         )
@@ -3074,7 +3110,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             SELECT id, series_id, title, time_scope, tier, status,
                    recurrence_json, period_start, period_end, sort_index,
                    created_at, updated_at, completed_at, reminder_time,
-                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, deleted_at
+                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode, deleted_at
             FROM trash_tasks WHERE lower(series_id) = ?
             """
         )
@@ -3108,7 +3144,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             SELECT id, series_id, title, time_scope, tier, status,
                    recurrence_json, period_start, period_end, sort_index,
                    created_at, updated_at, completed_at, reminder_time,
-                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled
+                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode
             FROM tasks
             WHERE lower(series_id) = ? AND lower(id) != ?
             """,
@@ -3133,6 +3169,8 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             lhs.repeatEveryDays == rhs.repeatEveryDays &&
             lhs.alarmEnabled == rhs.alarmEnabled &&
             lhs.scheduleVersion == rhs.scheduleVersion &&
+            lhs.repeatRule == rhs.repeatRule &&
+            lhs.reminderMode == rhs.reminderMode &&
             abs(lhs.createdAt.timeIntervalSince(rhs.createdAt)) < 1
     }
 
@@ -3142,7 +3180,7 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             SELECT id, series_id, title, time_scope, tier, status,
                    recurrence_json, period_start, period_end, sort_index,
                    created_at, updated_at, completed_at, reminder_time,
-                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled
+                   deadline_date, reminder_date, schedule_version, repeat_every_days, alarm_enabled, repeat_rule, reminder_mode
             FROM tasks WHERE id = ? LIMIT 1
             """,
             bindings: [.text(id.uuidString)]
@@ -3432,6 +3470,8 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             ? Int(sqlite3_column_int64(statement, 17))
             : recurrence.periodDays
         let alarmEnabled = sqlite3_column_int(statement, 18) != 0
+        let repeatRule = optionalText(at: 19, from: statement)
+        let reminderMode = optionalText(at: 20, from: statement)
         let calendar = TodoTask.protocolCalendar
         let end: Date?
         if scheduleVersion >= 2 {
@@ -3485,13 +3525,20 @@ public final class SQLiteTaskRepository: TaskRepository, SyncOutbox, SyncLocalAp
             recurrence: recurrence,
             repeatEveryDays: repeatEveryDays,
             alarmEnabled: alarmEnabled,
-            scheduleVersion: scheduleVersion
+            scheduleVersion: scheduleVersion,
+            repeatRule: repeatRule,
+            reminderMode: reminderMode
         )
     }
 
     private func text(at index: Int32, from statement: OpaquePointer) -> String {
         guard let pointer = sqlite3_column_text(statement, index) else { return "" }
         return String(cString: pointer)
+    }
+
+    private func optionalText(at index: Int32, from statement: OpaquePointer) -> String? {
+        guard sqlite3_column_type(statement, index) != SQLITE_NULL else { return nil }
+        return text(at: index, from: statement)
     }
 
     private func optionalDate(at index: Int32, from statement: OpaquePointer) -> Date? {

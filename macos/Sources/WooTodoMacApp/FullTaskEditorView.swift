@@ -130,6 +130,12 @@ struct FullTaskEditorView: View {
                 }
                 if hasStartDate {
                     DatePicker("任务日期", selection: $startDate, displayedComponents: .date)
+                        .disabled(isPatternTask)
+                    if isPatternTask {
+                        Text("高级重复规则按首期自动推进；这里不能修改任务日期，以免误推进。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Toggle("设置截止日期", isOn: $endDateEnabled)
                     if endDateEnabled {
                         DatePicker("截止日期", selection: $endDate, displayedComponents: .date)
@@ -152,7 +158,19 @@ struct FullTaskEditorView: View {
             if hasStartDate {
                 VStack(alignment: .leading, spacing: 8) {
                     Toggle("重复", isOn: $repeatEnabled)
-                    if repeatEnabled {
+                        .disabled(isV3Task)
+                    if isPatternTask {
+                        Text("重复规则：\(patternRuleLabel)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("高级规则请在支持 v3 的客户端编辑；这里保留原规则。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if isV3Task {
+                        Text("这是 v3 一次性任务；改成规则重复请使用支持 v3 的客户端。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if repeatEnabled {
                         Picker("重复周期", selection: $repeatWeekly) {
                             Text("每天").tag(false)
                             Text("每周").tag(true)
@@ -177,9 +195,16 @@ struct FullTaskEditorView: View {
                     DatePicker("提醒日期", selection: $reminderDate, displayedComponents: .date)
                     DatePicker("提醒时间", selection: $reminderClock, displayedComponents: .hourAndMinute)
                     Toggle("系统闹钟", isOn: $alarmEnabled)
-                    Text("系统闹钟仅作用于 Android；macOS 使用本地通知。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .disabled(isV3Task)
+                    if isV3Task {
+                        Text("v3 任务只支持提醒方式，不支持系统闹钟；请在支持 v3 的客户端编辑。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("系统闹钟仅作用于 Android；macOS 使用本地通知。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
@@ -236,6 +261,22 @@ struct FullTaskEditorView: View {
         }
     }
 
+    private var isPatternTask: Bool {
+        guard case let .edit(task) = mode else { return false }
+        return task.scheduleVersion >= 3 && task.repeatRule != nil
+    }
+
+    private var isV3Task: Bool {
+        guard case let .edit(task) = mode else { return false }
+        return task.scheduleVersion >= 3
+    }
+
+    private var patternRuleLabel: String {
+        guard case let .edit(task) = mode,
+              let raw = task.repeatRule else { return "" }
+        return SchedulePattern(raw: raw)?.label ?? raw
+    }
+
     private var isEditing: Bool {
         if case .edit = mode { return true }
         return false
@@ -255,6 +296,14 @@ struct FullTaskEditorView: View {
         guard !normalizedTitle.isEmpty else { return }
         if hasStartDate && endDateEnabled && startDate > endDate { return }
         guard hasStartDate || (!endDateEnabled && !repeatEnabled) else { return }
+        if isV3Task {
+            guard hasStartDate, alarmEnabled == false else { return }
+            if isPatternTask {
+                guard repeatEnabled, !repeatWeekly else { return }
+            } else {
+                guard !repeatEnabled else { return }
+            }
+        }
         guard let categoryID = resolvedCategoryID() else { return }
         let reminder = resolvedReminder()
         save(FullTaskInput(

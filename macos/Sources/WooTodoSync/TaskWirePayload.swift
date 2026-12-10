@@ -105,6 +105,8 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         case scheduleVersion
         case repeatEveryDays
         case alarmEnabled
+        case repeatRule
+        case reminderMode
     }
 
     public let protocolVersion: Int
@@ -128,6 +130,8 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
     public let scheduleVersion: Int?
     public let repeatEveryDays: Int?
     public let alarmEnabled: Bool?
+    public let repeatRule: String?
+    public let reminderMode: String?
 
     public init(
         id: String,
@@ -148,7 +152,9 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         settledAt: Int64?,
         scheduleVersion: Int? = nil,
         repeatEveryDays: Int? = nil,
-        alarmEnabled: Bool? = nil
+        alarmEnabled: Bool? = nil,
+        repeatRule: String? = nil,
+        reminderMode: String? = nil
     ) throws {
         self.protocolVersion = 1
         self.entityType = "task"
@@ -171,6 +177,8 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         self.scheduleVersion = scheduleVersion
         self.repeatEveryDays = repeatEveryDays
         self.alarmEnabled = alarmEnabled
+        self.repeatRule = repeatRule
+        self.reminderMode = reminderMode
         try validate()
     }
 
@@ -185,6 +193,7 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
             optional: [
                 "reminderTime", "reminderDate", "deadlineDate",
                 "scheduleVersion", "repeatEveryDays", "alarmEnabled",
+                "repeatRule", "reminderMode",
             ]
         )
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -219,6 +228,8 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         self.scheduleVersion = try container.decodeIfPresent(Int.self, forKey: .scheduleVersion)
         self.repeatEveryDays = try container.decodeIfPresent(Int.self, forKey: .repeatEveryDays)
         self.alarmEnabled = try container.decodeIfPresent(Bool.self, forKey: .alarmEnabled)
+        self.repeatRule = try container.decodeIfPresent(String.self, forKey: .repeatRule)
+        self.reminderMode = try container.decodeIfPresent(String.self, forKey: .reminderMode)
         try validate()
     }
 
@@ -265,6 +276,12 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
         if let alarmEnabled {
             try container.encode(alarmEnabled, forKey: .alarmEnabled)
         }
+        if let repeatRule {
+            try container.encode(repeatRule, forKey: .repeatRule)
+        }
+        if let reminderMode {
+            try container.encode(reminderMode, forKey: .reminderMode)
+        }
     }
 
     public func validate() throws {
@@ -295,12 +312,23 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
               reminderTime.map(Self.isValidReminderTime) ?? true,
               reminderDate.map({ Self.isValidPeriodStart($0, for: .day) }) ?? true,
               reminderDate == nil || reminderTime != nil,
-              scheduleVersion.map({ $0 == 2 }) ?? true,
+              scheduleVersion.map({ $0 == 2 || $0 == 3 }) ?? true,
               repeatEveryDays.map({ $0 == 1 || $0 == 7 }) ?? true,
               repeatEveryDays == nil || recurrence == .repeatRule || repeatEveryDays == 1,
               scheduleVersion != 2 || periodStart != nil,
               scheduleVersion != 2 || timeType == .day,
               alarmEnabled != true || reminderTime != nil,
+              repeatRule == nil || scheduleVersion == 3,
+              reminderMode == nil || scheduleVersion == 3,
+              Self.reminderModeIsValid(reminderMode, reminderTime: reminderTime),
+              scheduleVersion != 3 || periodStart != nil,
+              scheduleVersion != 3 || timeType == .day,
+              scheduleVersion != 3 || alarmEnabled != true,
+              scheduleVersion != 3 || (repeatEveryDays ?? 1) == 1,
+              scheduleVersion != 3 || Self.repeatRuleMatchesRecurrence(
+                  repeatRule,
+                  recurrence: recurrence
+              ),
               settledAt.map({ (0...Self.maximumSafeInteger).contains($0) }) ?? true else {
             throw TaskPayloadValidationError.invalidField("range")
         }
@@ -324,6 +352,79 @@ public struct WireTaskPayload: Codable, Equatable, Sendable {
             }
         } else if settledAt == nil {
             throw TaskPayloadValidationError.invalidStateCombination
+        }
+    }
+
+    private static func reminderModeIsValid(_ mode: String?, reminderTime: String?) -> Bool {
+        guard let mode else { return true }
+        guard reminderTime != nil else { return false }
+        return ["silent", "sound", "vibrate", "both"].contains(mode)
+    }
+
+    private static func repeatRuleMatchesRecurrence(
+        _ rule: String?,
+        recurrence: WireRecurrence
+    ) -> Bool {
+        switch recurrence {
+        case .once:
+            return rule == nil
+        case .repeatRule:
+            guard let rule else { return false }
+            return isValidSchedulePattern(rule)
+        }
+    }
+
+    /// 与 WooTodoCore.SchedulePattern 保持一致的 v3 规则语法校验。
+    private static func isValidSchedulePattern(_ raw: String) -> Bool {
+        if raw == "CN_WORKDAY" { return true }
+        if let groups = capture(#"^D:([1-9][0-9]?)$"#, raw),
+           groups.count == 1,
+           let every = Int(groups[0]),
+           (1...99).contains(every) {
+            return true
+        }
+        if let groups = capture(#"^W:([1-9][0-9]?):([1-7]+)$"#, raw),
+           groups.count == 2,
+           let every = Int(groups[0]),
+           (1...99).contains(every) {
+            let weekdays = groups[1].compactMap { Int(String($0)) }
+            return weekdays.count == groups[1].count
+                && weekdays.allSatisfy { (1...7).contains($0) }
+                && zip(weekdays, weekdays.dropFirst()).allSatisfy { $0 < $1 }
+        }
+        if let groups = capture(#"^M:([1-9][0-9]?):(L|[1-9][0-9]?)$"#, raw),
+           groups.count == 2,
+           let every = Int(groups[0]),
+           (1...99).contains(every) {
+            if groups[1] == "L" { return true }
+            guard let day = Int(groups[1]) else { return false }
+            return (1...31).contains(day)
+        }
+        if let groups = capture(#"^Y:([1-9][0-9]?):([0-9]{2})-([0-9]{2})$"#, raw),
+           groups.count == 3,
+           let every = Int(groups[0]),
+           (1...99).contains(every),
+           let month = Int(groups[1]),
+           let day = Int(groups[2]),
+           (1...12).contains(month) {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+            guard let firstDay = calendar.date(
+                from: DateComponents(year: 2000, month: month, day: 1)
+            ) else { return false }
+            let length = calendar.range(of: .day, in: .month, for: firstDay)?.count ?? 0
+            return day >= 1 && day <= length
+        }
+        return false
+    }
+
+    private static func capture(_ pattern: String, _ value: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(value.startIndex..<value.endIndex, in: value)
+        guard let match = regex.firstMatch(in: value, range: range),
+              match.range == range else { return nil }
+        return (1..<match.numberOfRanges).compactMap { index in
+            Range(match.range(at: index), in: value).map { String(value[$0]) }
         }
     }
 

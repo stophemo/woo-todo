@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Recurrence, SCHEDULE_VERSION_V2, TaskState, TimeType, TodoTask, sort_tasks};
+use crate::model::{
+    Recurrence, SCHEDULE_VERSION_V2, SCHEDULE_VERSION_V3, TaskState, TimeType, TodoTask, sort_tasks,
+};
 use crate::period::{
     next_occurrence_after, next_occurrence_start, occurrence_end, occurrence_id,
     occurrence_reminder_date,
@@ -195,6 +197,11 @@ pub fn settle(
         if current > reference_date {
             continue;
         }
+        // v3 单期只在发生日当天有效：结算日不是发生日时什么都不生成，
+        // 更不能补造今天之前最近的一期。
+        if latest.is_schedule_v3() && current != reference_date {
+            continue;
+        }
 
         if current < latest_start
             || cutoff.is_some_and(|deadline| current > deadline)
@@ -231,7 +238,10 @@ pub fn settle(
         }
 
         let reminder_date = occurrence_reminder_date(&latest, latest_start, current);
-        let (schedule_version, repeat_every_days) = if latest.time_type == TimeType::Day {
+        let (schedule_version, repeat_every_days) = if latest.is_schedule_v3() {
+            // v3 生成的新实例必须完整继承规则与提醒方式，不能降级成 v2。
+            (Some(SCHEDULE_VERSION_V3), latest.repeat_every_days)
+        } else if latest.time_type == TimeType::Day {
             (
                 Some(SCHEDULE_VERSION_V2),
                 if latest.is_schedule_v2() {

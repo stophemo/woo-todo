@@ -9,7 +9,7 @@ import android.util.Log
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.wootodo.R
-import com.wootodo.WooTodoApplication
+import com.wootodo.data.TaskRepositoryProvider
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskDateRules
 import com.wootodo.domain.TaskStatus
@@ -35,9 +35,10 @@ private class TodayWidgetFactory(
         // Widget 工厂线程只做只读读取；结算过期任务与触发同步属于应用生命周期职责。
         items = try {
             runBlocking(Dispatchers.IO) {
-                val application = context.applicationContext as WooTodoApplication
-                val tasks = application.taskRepository.allTasks()
-                val categories = application.taskRepository.allCategories()
+                val provider = context.applicationContext as? TaskRepositoryProvider
+                    ?: return@runBlocking emptyList()
+                val tasks = provider.taskRepository.allTasks()
+                val categories = provider.taskRepository.allCategories()
                 val sections = TaskListPresenter.sections(
                     tasks,
                     categories,

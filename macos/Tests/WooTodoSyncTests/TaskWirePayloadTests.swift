@@ -197,8 +197,11 @@ struct TaskWirePayloadTests {
             Issue.record("Wire v1 校验 fixture 结构无效")
             return
         }
-        #expect(valid.count >= 4)
-        #expect(invalid.count >= 10)
+        // 固定计数 + 尾随空白用例，确保测试真的读取最新共享 fixture，
+        // 而不是旧版少量样例。
+        #expect(valid.count == 21)
+        #expect(invalid.count == 58)
+        #expect(invalid.contains { $0["name"] as? String == "拒绝工作日规则带尾随空白" })
 
         for testCase in valid {
             guard let name = testCase["name"] as? String,

@@ -143,9 +143,14 @@ function questLabel(value) {
 }
 
 function repeatIntervalLabel(task) {
+  if (task.scheduleVersion === 3) return task.repeatRule ? `规则 ${task.repeatRule}` : "v3 规则";
   if (task.timeType === "week") return "每周";
   if (task.timeType === "month") return "每月";
   return task.repeatEveryDays === 7 ? "每7天" : "每天";
+}
+
+function reminderModeLabel(value) {
+  return ({ silent: "静音", sound: "声音", vibrate: "振动", both: "声音+振动" })[value] || value;
 }
 
 // 旧版每日任务允许把截止日写成单日；协议 v2 之前它表示无限系列，
@@ -163,7 +168,7 @@ function taskRow(task, compact = false) {
   return `<article class="task-row ${settled ? "is-settled" : ""} ${compact ? "is-compact" : ""}" data-task-id="${escapeHtml(task.id)}">
     <button class="check-button ${task.state === "completed" ? "is-checked" : ""}" data-action="toggle" data-id="${escapeHtml(task.id)}" aria-label="${task.state === "completed" ? "撤销完成" : "标记完成"}" title="${task.state === "completed" ? "撤销完成" : "标记完成"}" ${task.state === "pass" ? "disabled" : ""}>${task.state === "completed" ? icon("check", 16) : ""}</button>
     <div class="task-copy"><div class="task-title">${escapeHtml(task.title)}</div>
-      <div class="task-meta"><span class="${badgeClass}">${questLabel(task.questLine)}</span><span>${escapeHtml(task.periodLabel || formatDate(task.periodStart))}</span>${task.recurrence === "repeat" ? `<span>${icon("repeat", 12)} ${repeatIntervalLabel(task)}</span>` : ""}${task.reminderTime ? `<span>${icon("bell", 12)} ${task.reminderDate ? `${formatDate(task.reminderDate)} ` : ""}${escapeHtml(task.reminderTime)}</span>` : ""}${task.deadlineDate && !isLegacySingleDayDeadline(task) ? `<span class="deadline">${icon("calendar-clock", 12)} ${formatDate(task.deadlineDate)}</span>` : ""}</div>
+      <div class="task-meta"><span class="${badgeClass}">${questLabel(task.questLine)}</span><span>${escapeHtml(task.periodLabel || formatDate(task.periodStart))}</span>${task.recurrence === "repeat" ? `<span>${icon("repeat", 12)} ${escapeHtml(repeatIntervalLabel(task))}</span>` : ""}${task.reminderTime ? `<span>${icon("bell", 12)} ${task.reminderDate ? `${formatDate(task.reminderDate)} ` : ""}${escapeHtml(task.reminderTime)}${task.reminderMode ? ` · ${escapeHtml(reminderModeLabel(task.reminderMode))}` : ""}</span>` : ""}${task.deadlineDate && !isLegacySingleDayDeadline(task) ? `<span class="deadline">${icon("calendar-clock", 12)} ${formatDate(task.deadlineDate)}</span>` : ""}</div>
     </div>
     ${!compact && !settled ? `<div class="row-actions"><button class="icon-button" data-action="move-up" data-id="${escapeHtml(task.id)}" aria-label="上移" title="上移">${icon("arrow-up", 15)}</button><button class="icon-button" data-action="move-down" data-id="${escapeHtml(task.id)}" aria-label="下移" title="下移">${icon("arrow-down", 15)}</button><button class="icon-button" data-action="edit" data-id="${escapeHtml(task.id)}" aria-label="编辑任务" title="编辑任务">${icon("pencil", 15)}</button><button class="icon-button" data-action="pass" data-id="${escapeHtml(task.id)}" aria-label="Pass" title="Pass">${icon("skip-forward", 15)}</button><button class="icon-button danger" data-action="delete" data-id="${escapeHtml(task.id)}" aria-label="删除任务" title="删除任务">${icon("trash-2", 15)}</button></div>` : ""}
   </article>`;
@@ -441,6 +446,12 @@ async function submitTask(event) {
 }
 
 function openTaskDialog(task) {
+  // Windows 尚无 v3 规则/提醒方式编辑器；拒绝打开，避免提交时静默降级。
+  if (task?.scheduleVersion === 3) {
+    state.error = "Windows 暂不支持编辑 v3 重复任务；任务未被修改，请在 Android 或 macOS 上编辑。";
+    render();
+    return;
+  }
   state.editingTaskId = task?.id || null;
   render();
   document.querySelector("#task-dialog")?.showModal();

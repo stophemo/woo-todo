@@ -1,10 +1,11 @@
 {
   "name": "woo-todo",
-  "version": "0.2.36",
+  "version": "0.2.37",
   "private": true,
   "description": "无我待办：macOS、Android 与 Windows local-first 待办应用",
   "scripts": {
     "validate:contracts": "node scripts/validate-contracts.mjs",
+    "validate:work-calendar": "node scripts/cn-work-calendar.mjs check",
     "test:crypto": "node --test shared/reference/*.test.mjs",
     "test:core": "cargo test --manifest-path shared/core-rust/Cargo.toml --locked --all-targets",
     "test:backend": "npm --prefix backend test",
@@ -13,7 +14,7 @@
     "dev:windows": "npm --prefix windows/ui run tauri:dev",
     "build:windows": "npm --prefix windows/ui run tauri:build",
     "test:windows": "cargo test --manifest-path windows/Cargo.toml --locked --all-targets",
-    "test": "npm run validate:contracts && npm run test:crypto && npm run test:backend && npm run test:macos && npm run test:android"
+    "test": "npm run validate:contracts && npm run validate:work-calendar && npm run test:crypto && npm run test:backend && npm run test:macos && npm run test:android"
   },
   "engines": {
     "node": ">=22"

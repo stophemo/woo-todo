@@ -137,6 +137,53 @@ class SQLiteBackupDatabaseInstrumentedTest {
     }
 
     @Test
+    fun `备份快照与恢复保留v3重复规则和提醒方式`() = runBlocking {
+        val reminderDate = LocalDate.of(2026, 7, 22)
+        val task = taskEntity("task-backup-schedule-v3", TaskStatus.PENDING, null).copy(
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+            alarmEnabled = false,
+            endDate = null,
+            reminderDate = reminderDate,
+            reminderTime = LocalTime.of(9, 30),
+            repeatRule = "CN_WORKDAY",
+            reminderMode = "both",
+        )
+        SQLiteTaskStore(database).insert(task)
+
+        val backupDatabase = SQLiteBackupDatabase(database)
+        val snapshot = backupDatabase.readTaskSnapshot()
+        val payload = snapshot.tasks.single() as TaskInstancePayload
+        assertEquals(3, payload.scheduleVersion)
+        assertEquals(1, payload.repeatEveryDays)
+        assertFalse(payload.alarmEnabled)
+        assertEquals(WireRecurrence.REPEAT, payload.recurrence)
+        assertEquals(null, payload.deadlineDate)
+        assertEquals("CN_WORKDAY", payload.repeatRule)
+        assertEquals("both", payload.reminderMode)
+
+        database.writableDatabase.delete("tasks", null, null)
+        BackupRestoreCoordinator(backupDatabase, MemoryCredentialsStore())
+            .restore(
+                BackupSnapshot(
+                    exportedAt = 20_000,
+                    tasks = snapshot.tasks,
+                    syncCredentials = null,
+                ),
+            )
+
+        val restored = requireNotNull(SQLiteTaskStore(database).getById(task.id))
+        assertEquals(TaskRecurrence.DAILY, restored.recurrence)
+        assertEquals(3, restored.scheduleVersion)
+        assertEquals(1, restored.repeatEveryDays)
+        assertFalse(restored.alarmEnabled)
+        assertEquals(null, restored.endDate)
+        assertEquals("CN_WORKDAY", restored.repeatRule)
+        assertEquals("both", restored.reminderMode)
+    }
+
+    @Test
     fun `空库恢复Worker备份只写任务且不绑定身份`() {
         val credentialsStore = MemoryCredentialsStore()
         val completed = taskPayload("task-restore-0001", WireTaskState.COMPLETED, 8_888)

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::{CoreError, CoreResult};
-use crate::model::{QuestLine, ReminderTime, TimeType, TodoTask, validate_title};
+use crate::model::{QuestLine, ReminderMode, ReminderTime, TimeType, TodoTask, validate_title};
 use crate::notification::notification_plans;
 use crate::period::{next_start, normalize_start, occurrence_id, today_shanghai};
 use crate::repository::TaskRepository;
@@ -100,6 +100,10 @@ enum RepositoryRequest {
         repeat_every_days: Option<u8>,
         #[serde(default)]
         alarm_enabled: Option<bool>,
+        #[serde(default)]
+        repeat_rule: Option<String>,
+        #[serde(default)]
+        reminder_mode: Option<ReminderMode>,
         now: i64,
     },
     Update {
@@ -120,6 +124,10 @@ enum RepositoryRequest {
         repeat_every_days: Option<u8>,
         #[serde(default)]
         alarm_enabled: Option<bool>,
+        #[serde(default)]
+        repeat_rule: Option<String>,
+        #[serde(default)]
+        reminder_mode: Option<ReminderMode>,
         now: i64,
     },
     Complete {
@@ -284,8 +292,10 @@ fn call_repository(
             schedule_version,
             repeat_every_days,
             alarm_enabled,
+            repeat_rule,
+            reminder_mode,
             now,
-        } => serialize(repository.create_with_schedule(
+        } => serialize(repository.create_with_pattern(
             &title,
             time_type,
             target_date,
@@ -298,6 +308,8 @@ fn call_repository(
             schedule_version,
             repeat_every_days.unwrap_or(1),
             alarm_enabled.unwrap_or(false),
+            repeat_rule.as_deref(),
+            reminder_mode,
         )?),
         RepositoryRequest::Update {
             id,
@@ -312,9 +324,16 @@ fn call_repository(
             schedule_version,
             repeat_every_days,
             alarm_enabled,
+            repeat_rule,
+            reminder_mode,
             now,
         } => {
             let existing = repository.find(&id)?;
+            if repeat_rule.is_some() || reminder_mode.is_some() {
+                return Err(CoreError::validation(
+                    "FFI 暂不支持修改 repeatRule 或 reminderMode",
+                ));
+            }
             serialize(
                 repository.update_with_schedule(
                     &id,
@@ -467,6 +486,29 @@ mod tests {
             CString::new(format!(r#"{{"action":"find","id":"{id}"}}"#)).expect("仓储查找请求");
         let found = decode(woo_todo_repository_call(handle, request.as_ptr()));
         assert_eq!(found["value"]["deadlineDate"], "2026-08-05");
+
+        // v3 创建必须把规则和提醒方式一起送入仓储，不能先创建再补字段。
+        let request = CString::new(
+            r#"{"action":"create","title":"v3","timeType":"day","targetDate":"2026-07-24","questLine":"main","repeats":true,"reminderTime":"09:00","reminderDate":"2026-07-23","scheduleVersion":3,"repeatRule":"CN_WORKDAY","reminderMode":"sound","now":2}"#,
+        )
+        .expect("仓储 v3 创建请求");
+        let created_v3 = decode(woo_todo_repository_call(handle, request.as_ptr()));
+        assert_eq!(created_v3["ok"], true);
+        let v3_id = created_v3["value"].as_str().expect("v3 任务 ID");
+        let request =
+            CString::new(format!(r#"{{"action":"find","id":"{v3_id}"}}"#)).expect("v3 查找请求");
+        let found_v3 = decode(woo_todo_repository_call(handle, request.as_ptr()));
+        assert_eq!(found_v3["value"]["repeatRule"], "CN_WORKDAY");
+        assert_eq!(found_v3["value"]["reminderMode"], "sound");
+
+        // FFI 更新没有 v3 编辑器，收到规则字段时必须显式拒绝而非静默丢弃。
+        let request = CString::new(format!(
+            r#"{{"action":"update","id":"{v3_id}","title":"v3","timeType":"day","targetDate":"2026-07-24","questLine":"main","repeats":true,"reminderTime":null,"scheduleVersion":3,"repeatRule":"D:2","now":3}}"#
+        ))
+        .expect("v3 更新请求");
+        let rejected = decode(woo_todo_repository_call(handle, request.as_ptr()));
+        assert_eq!(rejected["ok"], false);
+        assert!(rejected.to_string().contains("repeatRule"));
 
         let closed = decode(woo_todo_repository_close(handle));
         assert_eq!(closed["value"], true);

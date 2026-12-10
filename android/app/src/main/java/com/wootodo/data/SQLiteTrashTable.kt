@@ -17,12 +17,14 @@ object SQLiteTrashTable {
                 id, series_id, title, time_type, target_date, quest_line,
                 status, recurrence, sort_order, created_at, updated_at,
                 settled_at, reminder_time, reminder_date, deadline_date,
-                schedule_version, repeat_every_days, alarm_enabled, deleted_at
+                schedule_version, repeat_every_days, alarm_enabled,
+                repeat_rule, reminder_mode, deleted_at
             )
             SELECT id, series_id, title, time_type, target_date, quest_line,
                    status, recurrence, sort_order, created_at, updated_at,
                    settled_at, reminder_time, reminder_date, deadline_date,
-                   schedule_version, repeat_every_days, alarm_enabled, ?
+                   schedule_version, repeat_every_days, alarm_enabled,
+                   repeat_rule, reminder_mode, ?
             FROM tasks WHERE id = ? COLLATE NOCASE AND status = ?
             """.trimIndent(),
             arrayOf(deletedAt, taskId, TaskStatus.PENDING.rawValue),

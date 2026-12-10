@@ -14,7 +14,7 @@
 - `schema/backup-plaintext.schema.json`：备份解密后的任务、可选 tombstone 删除屏障与自建服务恢复凭据；不包含 WebDAV 凭据。
 - `fixtures/period-cases.json`：`Asia/Shanghai` 跨日、周、月边界。
 - `fixtures/task-payloads.json`：任务正文和历史状态样例。
-- `fixtures/task-validation-cases.json`：Wire v1 时区、数值上限、周期起点与可选排期字段的跨端正反例。
+- `fixtures/task-validation-cases.json`：Wire v1 时区、数值上限、周期起点、v2/v3 可选排期字段与重复规则的跨端正反例。
 - `fixtures/sync-request.json`：增量同步请求样例。
 - `fixtures/webdav-operation.json`：WebDAV 操作对象样例。
 - `fixtures/webdav-setup-link.json`：WebDAV 配置深链的脱敏字段向量，不包含真实账号、应用密码或密钥。
@@ -57,6 +57,32 @@
 - 删除或取消过的周期是屏障：结算不得恢复已删除实例，也不得跨过删除点继续生成。
 - `reminderDate` 是重复系列的提醒相位。正偏移（晚于 `periodStart`）表示系列首次通知日；Android、macOS 与 Rust 共享核心按同一规则结算：保留尚未到来的首个通知日，它过去后再按 occurrence 间隔推进，保证通知对应当天真实未完成实例。负偏移保持原提前量，首期已过不补发。
 - 旧 `once`、`someday` 任务可继续导入；不发送新字段时行为不变。
+
+## 任务排期 v3（重复规则）
+
+v3 沿用 v2 的 `day` 与 `periodStart`，增加结构化重复规则和提醒方式；`protocolVersion` 仍为 `1`。
+
+- `scheduleVersion`: `3`；v3 仅用于 `timeType = day` 且必须有 `periodStart`。
+- `repeatEveryDays`: v3 缺失或为 `1`；v3 的重复相位由 `repeatRule` 决定。
+- `alarmEnabled`: v3 缺失或为 `false`；v3 不使用旧的闹钟开关。
+- `repeatRule`: 重复规则字符串。仅 v3 可携带非空值；`recurrence = repeat` 时必填，`once` 时不得设置。
+- `reminderMode`: `silent`、`sound`、`vibrate`、`both` 之一。仅 v3 可携带非空值，且必须同时提供非空 `reminderTime`。
+
+`reminderMode` 表示提醒呈现方式：`silent` 静默、`sound` 声音、`vibrate` 振动、`both` 声音与振动；平台能力不足时降级为可用方式，但仍保留原值。
+
+`repeatRule` 与 `reminderMode` 为可选字段；缺失与显式 `null` 等价。Kotlin 与 Swift 解码均把 `null` 视为未设置，编码端省略 `null`。非 v3 任务的这两个字段必须缺失或为 `null`。
+
+### 重复规则语法
+
+`n` 一律为 `1..99` 的十进制整数，无前导零。所有规则以 `periodStart` 为首期相位锚点，首次发生不早于 `max(periodStart, 当前日期)`。
+
+- `CN_WORKDAY`：中国大陆实际工作日。数据源为 `shared/fixtures/cn-work-calendar.json`，周末调休上班日计为工作日，法定放假区间（含其中的周末）计为休息日；未收录年份不得按周一至周五猜测，客户端保留系列并等待日历数据更新。
+- `D:n`：每 `n` 天一次。
+- `W:n:digits`：每 `n` 周于指定 ISO 星期发生。`1` 为周一、`7` 为周日；`digits` 必须是严格升序且不重复的 `1..7`，例如 `W:2:135` 表示每两周的周一、周三、周五。
+- `M:n:(1..31|L)`：每 `n` 个月的第 `1..31` 日或月末（`L`）。日期超出当月天数时夹紧到当月最后一天，但规则本身不改写：`M:1:31` 在二月落在 28/29 日，三月仍按 31 日计算。
+- `Y:n:MM-DD`：每 `n` 年的指定月日。`MM`、`DD` 均为两位；`02-29` 有效，平年夹紧到 `02-28`，下一次闰年仍回到 `02-29`。
+
+`repeatRule` 只允许上述规范形式，不允许前后空白或大小写变体。`W:n` 以 `periodStart` 所在 ISO 周为第 0 周，`M:n` 与 `Y:n` 分别以 `periodStart` 所在月、年为锚点；月末夹紧与闰日夹紧只影响单次发生日期，不改变后续相位。
 
 ## 本地校验
 

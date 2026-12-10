@@ -139,6 +139,30 @@ public final class TodayStore: ObservableObject {
                 ? nil
                 : (reminderDate ?? existing.reminderDate)
             let normalizedEndDate = existing.normalizedEditEndDate(endDate)
+            try existing.validateLegacyEdit(
+                startDate: startDate,
+                recurrence: recurrence,
+                alarmEnabled: alarmEnabled
+            )
+            // 旧编辑器没有高级规则入口：v3 任务一律保留规则、提醒方式和版本，
+            // 不支持的改动由 validateLegacyEdit 明确报错，不能静默降级或抹掉。
+            let keepsPattern = existing.scheduleVersion >= 3
+                && existing.repeatRule != nil
+            let resolvedRecurrence: TaskRecurrence = keepsPattern
+                ? .daily
+                : (existing.scheduleVersion >= 3 ? .once : recurrence)
+            let resolvedRule = existing.scheduleVersion >= 3 ? existing.repeatRule : nil
+            let resolvedVersion: Int
+            if startDate == nil {
+                resolvedVersion = 1
+            } else if existing.scheduleVersion >= 3 {
+                resolvedVersion = 3
+            } else {
+                resolvedVersion = 2
+            }
+            let resolvedMode = resolvedVersion == 3 && reminderTime != nil
+                ? existing.reminderMode
+                : nil
             let replacement = try TodoTask(
                 id: existing.id,
                 seriesID: existing.seriesID,
@@ -153,9 +177,12 @@ public final class TodayStore: ObservableObject {
                 reminderTime: reminderTime,
                 reminderDate: effectiveReminderDate,
                 completedAt: existing.completedAt,
-                recurrence: recurrence,
-                alarmEnabled: alarmEnabled,
-                scheduleVersion: startDate == nil ? 1 : max(existing.scheduleVersion, 2)
+                recurrence: resolvedRecurrence,
+                repeatEveryDays: resolvedVersion == 3 ? 1 : nil,
+                alarmEnabled: resolvedVersion == 3 ? false : alarmEnabled,
+                scheduleVersion: resolvedVersion,
+                repeatRule: resolvedRule,
+                reminderMode: resolvedMode
             )
             try repository.save(replacement)
             reload()

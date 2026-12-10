@@ -7,9 +7,9 @@ use serde_json::Value;
 
 use crate::error::{CoreError, CoreResult};
 use crate::model::{
-    MAXIMUM_JSON_INTEGER, QuestLine, REPEAT_INTERVAL_OPTIONS, Recurrence, ReminderTime,
-    SCHEDULE_VERSION_V2, TIMEZONE, TaskState, TimeType, TodoTask, default_repeat_every_days,
-    is_default_repeat_every_days, is_false,
+    MAXIMUM_JSON_INTEGER, QuestLine, Recurrence, ReminderMode, ReminderTime, SCHEDULE_VERSION_V2,
+    SCHEDULE_VERSION_V3, TIMEZONE, TaskState, TimeType, TodoTask, default_repeat_every_days,
+    is_default_repeat_every_days, is_false, validate_schedule_contract,
 };
 
 pub const PROTOCOL_VERSION: i32 = 1;
@@ -181,6 +181,10 @@ pub struct WireTaskPayload {
     pub repeat_every_days: u8,
     #[serde(default, skip_serializing_if = "is_false")]
     pub alarm_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_mode: Option<ReminderMode>,
     pub timezone: String,
     pub quest_line: QuestLine,
     pub state: TaskState,
@@ -213,6 +217,10 @@ struct WireTaskPayloadUnchecked {
     repeat_every_days: u8,
     #[serde(default)]
     alarm_enabled: bool,
+    #[serde(default)]
+    repeat_rule: Option<String>,
+    #[serde(default)]
+    reminder_mode: Option<ReminderMode>,
     timezone: String,
     quest_line: QuestLine,
     state: TaskState,
@@ -247,6 +255,8 @@ impl<'de> Deserialize<'de> for WireTaskPayload {
             schedule_version: raw.schedule_version,
             repeat_every_days: raw.repeat_every_days,
             alarm_enabled: raw.alarm_enabled,
+            repeat_rule: raw.repeat_rule,
+            reminder_mode: raw.reminder_mode,
             timezone: raw.timezone,
             quest_line: raw.quest_line,
             state: raw.state,
@@ -278,6 +288,8 @@ impl WireTaskPayload {
             schedule_version: task.schedule_version,
             repeat_every_days: task.repeat_every_days,
             alarm_enabled: task.alarm_enabled,
+            repeat_rule: task.repeat_rule.clone(),
+            reminder_mode: task.reminder_mode,
             timezone: task.timezone.clone(),
             quest_line: task.quest_line.clone(),
             state: task.state,
@@ -304,6 +316,8 @@ impl WireTaskPayload {
             schedule_version: self.schedule_version,
             repeat_every_days: self.repeat_every_days,
             alarm_enabled: self.alarm_enabled,
+            repeat_rule: self.repeat_rule,
+            reminder_mode: self.reminder_mode,
             timezone: self.timezone,
             quest_line: self.quest_line,
             state: self.state,
@@ -348,29 +362,25 @@ impl WireTaskPayload {
         if let Some(date) = self.period_start {
             validate_period_start(date, self.time_type)?;
         }
-        if !matches!(self.schedule_version, None | Some(SCHEDULE_VERSION_V2)) {
+        if !matches!(
+            self.schedule_version,
+            None | Some(SCHEDULE_VERSION_V2) | Some(SCHEDULE_VERSION_V3)
+        ) {
             return Err(CoreError::validation(
-                "scheduleVersion 只支持 2，缺失表示旧排期",
+                "scheduleVersion 只支持 2 或 3，缺失表示旧排期",
             ));
         }
-        if !REPEAT_INTERVAL_OPTIONS.contains(&self.repeat_every_days) {
-            return Err(CoreError::validation("repeatEveryDays 只能是 1 或 7"));
-        }
-        if self.recurrence == Recurrence::Once && self.repeat_every_days != 1 {
-            return Err(CoreError::validation(
-                "不重复任务的 repeatEveryDays 必须为 1",
-            ));
-        }
-        if self.schedule_version == Some(SCHEDULE_VERSION_V2) && self.period_start.is_none() {
-            return Err(CoreError::validation(
-                "scheduleVersion 2 任务必须指定开始日期",
-            ));
-        }
-        if self.schedule_version == Some(SCHEDULE_VERSION_V2) && self.time_type != TimeType::Day {
-            return Err(CoreError::validation(
-                "scheduleVersion 2 仅支持 timeType 为 day 的任务",
-            ));
-        }
+        validate_schedule_contract(
+            self.schedule_version,
+            self.time_type,
+            self.period_start,
+            self.recurrence,
+            self.repeat_every_days,
+            self.alarm_enabled,
+            self.repeat_rule.as_deref(),
+            self.reminder_mode,
+            self.reminder_time.is_some(),
+        )?;
         if self.alarm_enabled && self.reminder_time.is_none() {
             return Err(CoreError::validation(
                 "alarmEnabled 必须与 reminderTime 同时设置",

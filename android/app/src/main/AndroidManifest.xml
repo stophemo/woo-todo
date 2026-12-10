@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -28,6 +30,15 @@
         android:roundIcon="@drawable/ic_app"
         android:supportsRtl="true"
         android:theme="@style/Theme.WooTodo">
+
+        <activity
+            android:name=".reminder.FullScreenReminderActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:theme="@style/Theme.WooTodo.FullScreenReminder"
+            android:turnScreenOn="true" />
 
         <activity
             android:name=".ui.InsightsActivity"
@@ -81,6 +92,14 @@
 
         <receiver
             android:name=".reminder.TaskReminderReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".reminder.TaskReminderActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".reminder.TaskReminderSnoozeReceiver"
             android:exported="false" />
 
         <receiver

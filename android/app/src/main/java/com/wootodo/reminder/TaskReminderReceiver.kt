@@ -3,7 +3,8 @@ package com.wootodo.reminder
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.wootodo.WooTodoApplication
+import com.wootodo.data.TaskRepository
+import com.wootodo.data.TaskRepositoryProvider
 import com.wootodo.domain.TaskDateRules
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
@@ -18,7 +19,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
         if (expectedTriggerMillis == Long.MIN_VALUE) return
         val scheduledAsAlarm = intent.getBooleanExtra(EXTRA_USE_ALARM, false)
         val appContext = context.applicationContext
-        val app = appContext as? WooTodoApplication ?: return
+        val repository = (appContext as? TaskRepositoryProvider)?.taskRepository ?: return
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
@@ -27,11 +28,12 @@ class TaskReminderReceiver : BroadcastReceiver() {
                 // 先投递旧实例会显示一条即将被自动 PASS 的任务；先结算后，旧的
                 // 已排程闹钟会通过同 series、同 trigger 的新当前实例补投，既不
                 // 丢通知，也不会把用户手动完成/放弃/删除的任务复活。
-                app.taskRepository.settleRecurringTasks(
+                repository.settleRecurringTasks(
                     today = now.atZone(TaskDateRules.zoneId).toLocalDate(),
                 )
                 deliverIfCurrent(
-                    app = app,
+                    context = appContext,
+                    repository = repository,
                     taskId = taskId,
                     expectedTriggerMillis = expectedTriggerMillis,
                     scheduledAsAlarm = scheduledAsAlarm,
@@ -45,28 +47,57 @@ class TaskReminderReceiver : BroadcastReceiver() {
     }
 
     private suspend fun deliverIfCurrent(
-        app: WooTodoApplication,
+        context: Context,
+        repository: TaskRepository,
         taskId: String,
         expectedTriggerMillis: Long,
         scheduledAsAlarm: Boolean,
         now: Instant,
     ): Boolean {
-        val snapshot = app.taskRepository.scheduleSnapshot()
+        val snapshot = repository.scheduleSnapshot()
         val resolver = TaskReminderResolver(snapshot.tasks, snapshot.deletedTaskIds)
         val resolved = resolver.resolveByTrigger(taskId, expectedTriggerMillis, now)
             ?: resolver.resolveReplacementFor(taskId, expectedTriggerMillis, now)
             ?: return false
-        if (!TaskReminderScheduler.consume(app, taskId, expectedTriggerMillis)) return false
+        if (!TaskReminderScheduler.consume(context, taskId, expectedTriggerMillis)) return false
         val playAlarm = scheduledAsAlarm &&
             resolved.task.alarmEnabled &&
-            TaskReminderAlarmPermission.canScheduleExactAlarms(app)
-        NotificationHelper.showTaskReminder(
-            context = app,
+            TaskReminderAlarmPermission.canScheduleExactAlarms(context)
+        val sessionToken = if (resolved.task.reminderMode != null) {
+            ReminderPresentationPolicy.sessionToken(taskId, expectedTriggerMillis)
+        } else {
+            // 旧任务没有 reminderMode：保持直接打开编辑页/主页的旧通知行为。
+            null
+        }
+        val fullScreenAllowed = NotificationHelper.canPresentFullScreen(context)
+        val plan = ReminderPresentationPolicy.resolve(
+            task = resolved.task,
+            fullScreenAllowed = fullScreenAllowed,
+            legacyAlarm = playAlarm,
+        )
+        val store = TaskReminderSessionStore(context)
+        if (sessionToken != null) {
+            store.put(
+                ReminderSessionPolicy.active(
+                    taskId = taskId,
+                    triggerMillis = expectedTriggerMillis,
+                    openTaskId = resolved.openTaskId,
+                    taskUpdatedAt = resolved.task.updatedAt,
+                    legacyAlarm = playAlarm,
+                    playAudioInActivity = plan.playAlertInActivity,
+                ),
+            )
+        }
+        val shown = NotificationHelper.showTaskReminder(
+            context = context,
             task = resolved.task,
             openTaskId = resolved.openTaskId,
             isAlarm = playAlarm,
+            sessionToken = sessionToken,
+            fullScreenAllowed = fullScreenAllowed,
         )
-        return true
+        if (sessionToken != null && !shown) store.dismiss(sessionToken)
+        return shown
     }
 
     companion object {

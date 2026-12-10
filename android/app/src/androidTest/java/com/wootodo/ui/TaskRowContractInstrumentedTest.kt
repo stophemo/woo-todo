@@ -10,6 +10,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.wootodo.R
 import com.wootodo.domain.Task
+import com.wootodo.domain.TaskRecurrence
+import com.wootodo.domain.TaskScheduleRules
 import com.wootodo.domain.TaskStatus
 import java.time.LocalDate
 import java.time.LocalTime
@@ -54,6 +56,19 @@ class TaskRowContractInstrumentedTest {
 
             assertEquals("点击 $status 行应打开详情", "task-$status", opened)
         }
+    }
+
+    @Test
+    fun `重复任务行使用 v3 规则文案`() {
+        val task = task(status = TaskStatus.PENDING).copy(
+            recurrence = TaskRecurrence.DAILY,
+            scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+            repeatEveryDays = 1,
+            repeatRule = "W:2:13",
+        )
+
+        val meta = bindRow(task).findViewById<TextView>(R.id.task_status).text.toString()
+        assertTrue(meta, meta.contains("每 2 周 周一、周三"))
     }
 
     @Test

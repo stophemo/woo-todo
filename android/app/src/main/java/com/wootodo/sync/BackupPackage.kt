@@ -550,6 +550,11 @@ object BackupPackageCodec {
                     "$path.repeatEveryDays",
                 ) ?: TaskScheduleRules.DEFAULT_REPEAT_EVERY_DAYS,
                 alarmEnabled = root.optionalBoolean("alarmEnabled", "$path.alarmEnabled"),
+                repeatRule = root.optionalNullableString("repeatRule", "$path.repeatRule"),
+                reminderMode = root.optionalNullableString(
+                    "reminderMode",
+                    "$path.reminderMode",
+                ),
             )
         } catch (error: BackupPackageException) {
             throw error
@@ -670,6 +675,12 @@ object BackupPackageCodec {
         if (task.alarmEnabled) {
             append(",\"alarmEnabled\":true")
         }
+        if (task.repeatRule != null) {
+            append(",\"repeatRule\":").appendJsonString(task.repeatRule)
+        }
+        if (task.reminderMode != null) {
+            append(",\"reminderMode\":").appendJsonString(task.reminderMode)
+        }
         append(",\"settledAt\":").append(task.settledAt ?: "null")
         append(",\"sortOrder\":").append(task.sortOrder)
         append(",\"state\":").appendJsonString(task.state.value)
@@ -695,6 +706,7 @@ object BackupPackageCodec {
     private val TASK_OPTIONAL_KEYS = setOf(
         "reminderTime", "reminderDate", "deadlineDate",
         "scheduleVersion", "repeatEveryDays", "alarmEnabled",
+        "repeatRule", "reminderMode",
     )
     private val TOMBSTONE_KEYS = setOf("protocolVersion", "entityType", "id", "deletedAt")
     private val CREDENTIAL_KEYS =

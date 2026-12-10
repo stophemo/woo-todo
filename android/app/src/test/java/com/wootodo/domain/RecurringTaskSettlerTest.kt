@@ -402,6 +402,285 @@ class RecurringTaskSettlerTest {
     }
 
     @Test
+    fun `v3 每日规则按锚点生成当天实例并保留规则`() {
+        val anchor = advancedTask(
+            title = "v3 每日",
+            start = today.minusDays(4),
+            rule = "D:1",
+            reminderDate = today.minusDays(5),
+        )
+
+        val result = RecurringTaskSettler.settle(listOf(anchor), today, now)
+        val created = result.createdTasks.single()
+
+        assertEquals(today, created.startDate)
+        assertEquals(today.minusDays(1), created.reminderDate)
+        assertEquals("D:1", created.repeatRule)
+        assertEquals("sound", created.reminderMode)
+        assertEquals(TaskScheduleRules.ADVANCED_VERSION, created.scheduleVersion)
+        assertEquals(TaskRecurrence.DAILY, created.recurrence)
+        assertEquals(1, created.repeatEveryDays)
+        assertEquals(
+            RecurringTaskSettler.occurrenceId(anchor.seriesId, today),
+            created.id,
+        )
+    }
+
+    @Test
+    fun `v3 工作日不延续到周末且下个工作日正常生成`() {
+        val anchor = advancedTask(
+            title = "v3 每周一三五",
+            start = LocalDate.of(2026, 11, 16),
+            rule = "W:1:135",
+        )
+
+        val weekend = RecurringTaskSettler.settle(
+            listOf(anchor),
+            LocalDate.of(2026, 11, 21),
+            now,
+        )
+        assertTrue(weekend.createdTasks.isEmpty())
+        assertEquals(TaskStatus.PASS, weekend.updatedTasks.single().status)
+
+        val monday = RecurringTaskSettler.settle(
+            weekend.updatedTasks,
+            LocalDate.of(2026, 11, 23),
+            now,
+        )
+        assertEquals(LocalDate.of(2026, 11, 23), monday.createdTasks.single().startDate)
+    }
+
+    @Test
+    fun `v3 每月月末在短月夹紧并在长月恢复`() {
+        val anchor = advancedTask(
+            title = "v3 月末",
+            start = LocalDate.of(2026, 1, 31),
+            rule = "M:1:31",
+        )
+
+        val february = RecurringTaskSettler.settle(
+            listOf(anchor),
+            LocalDate.of(2026, 2, 28),
+            now,
+        ).createdTasks.single()
+        assertEquals(LocalDate.of(2026, 2, 28), february.startDate)
+        assertEquals("M:1:31", february.repeatRule)
+
+        val march = RecurringTaskSettler.settle(
+            listOf(anchor.copy(status = TaskStatus.PASS), february),
+            LocalDate.of(2026, 3, 31),
+            now,
+        ).createdTasks.single()
+        assertEquals(LocalDate.of(2026, 3, 31), march.startDate)
+    }
+
+    @Test
+    fun `v3 每三月月末夹紧后仍回到三十一日`() {
+        val anchor = advancedTask(
+            title = "v3 三月月末",
+            start = LocalDate.of(2026, 1, 31),
+            rule = "M:3:31",
+        )
+
+        val april = RecurringTaskSettler.settle(
+            listOf(anchor),
+            LocalDate.of(2026, 4, 30),
+            now,
+        ).createdTasks.single()
+        assertEquals(LocalDate.of(2026, 4, 30), april.startDate)
+
+        val july = RecurringTaskSettler.settle(
+            listOf(anchor.copy(status = TaskStatus.PASS), april),
+            LocalDate.of(2026, 7, 31),
+            now,
+        ).createdTasks.single()
+
+        assertEquals(LocalDate.of(2026, 7, 31), july.startDate)
+    }
+
+    @Test
+    fun `v3 工作日序列周末暂停并在下周工作日落库`() {
+        val anchor = advancedTask(
+            title = "v3 工作日",
+            start = LocalDate.of(2026, 7, 3),
+            rule = "CN_WORKDAY",
+        )
+
+        val saturday = RecurringTaskSettler.settle(
+            listOf(anchor),
+            LocalDate.of(2026, 7, 4),
+            now,
+        )
+        assertTrue(saturday.createdTasks.isEmpty())
+        assertEquals(TaskStatus.PASS, saturday.updatedTasks.single().status)
+
+        val monday = RecurringTaskSettler.settle(
+            saturday.updatedTasks,
+            LocalDate.of(2026, 7, 6),
+            now,
+        )
+
+        assertEquals(LocalDate.of(2026, 7, 6), monday.createdTasks.single().startDate)
+    }
+
+    @Test
+    fun `v3 工作日序列跨国庆假期后继续且不丢期`() {
+        val anchor = advancedTask(
+            title = "v3 国庆工作日",
+            start = LocalDate.of(2026, 9, 30),
+            rule = "CN_WORKDAY",
+        )
+
+        val holiday = RecurringTaskSettler.settle(
+            listOf(anchor),
+            LocalDate.of(2026, 10, 1),
+            now,
+        )
+        assertTrue(holiday.createdTasks.isEmpty())
+        assertEquals(TaskStatus.PASS, holiday.updatedTasks.single().status)
+
+        val resumed = RecurringTaskSettler.settle(
+            holiday.updatedTasks,
+            LocalDate.of(2026, 10, 8),
+            now,
+        )
+
+        assertEquals(LocalDate.of(2026, 10, 8), resumed.createdTasks.single().startDate)
+    }
+
+    @Test
+    fun `v3 工作日序列把周末补班日算作工作日`() {
+        val tasks = listOf(
+            advancedTask(
+                title = "v3 周末补班",
+                start = LocalDate.of(2026, 10, 9),
+                rule = "CN_WORKDAY",
+            ),
+        )
+
+        val result = RecurringTaskSettler.settle(tasks, LocalDate.of(2026, 10, 10), now)
+
+        assertEquals(LocalDate.of(2026, 10, 10), result.createdTasks.single().startDate)
+    }
+
+    @Test
+    fun `v3 闰日在平年夹紧且在闰年恢复`() {
+        val anchor = advancedTask(
+            title = "v3 闰日",
+            start = LocalDate.of(2024, 2, 29),
+            rule = "Y:1:02-29",
+        )
+
+        val commonYear = RecurringTaskSettler.settle(
+            listOf(anchor),
+            LocalDate.of(2025, 2, 28),
+            now,
+        ).createdTasks.single()
+        assertEquals(LocalDate.of(2025, 2, 28), commonYear.startDate)
+        assertEquals("Y:1:02-29", commonYear.repeatRule)
+
+        val leapYear = RecurringTaskSettler.settle(
+            listOf(commonYear.copy(status = TaskStatus.PASS), anchor.copy(status = TaskStatus.PASS)),
+            LocalDate.of(2028, 2, 29),
+            now,
+        ).createdTasks.single()
+        assertEquals(LocalDate.of(2028, 2, 29), leapYear.startDate)
+    }
+
+    @Test
+    fun `v3 删除跳过的实例后仍保留 tombstone 屏障`() {
+        val anchor = advancedTask(
+            title = "v3 已删除",
+            start = today.minusDays(4),
+            rule = "D:1",
+        )
+        val deleted = RecurringTaskSettler.occurrenceId(anchor.seriesId, today.minusDays(2))
+
+        val result = RecurringTaskSettler.settle(
+            listOf(anchor),
+            today,
+            now,
+            deletedTaskIds = setOf(deleted),
+        )
+
+        assertTrue(result.createdTasks.isEmpty())
+        assertEquals(TaskStatus.PASS, result.updatedTasks.single { it.id == anchor.id }.status)
+    }
+
+    @Test
+    fun `v3 同一目标日重复结算保持幂等`() {
+        val anchor = advancedTask(
+            title = "v3 幂等",
+            start = today.minusDays(2),
+            rule = "D:1",
+        )
+
+        val first = RecurringTaskSettler.settle(listOf(anchor), today, now)
+        assertEquals(1, first.createdTasks.size)
+
+        val second = RecurringTaskSettler.settle(
+            listOf(anchor).filterNot { original ->
+                first.updatedTasks.any { it.id == original.id }
+            } + first.updatedTasks + first.createdTasks,
+            today,
+            now,
+        )
+        assertTrue(second.createdTasks.isEmpty())
+        assertTrue(second.updatedTasks.isEmpty())
+    }
+
+    @Test
+    fun `v3 延迟完成只从当天继续而不补造历史实例`() {
+        val anchor = advancedTask(
+            title = "v3 延迟完成",
+            start = today.minusDays(4),
+            rule = "D:1",
+        ).copy(
+            status = TaskStatus.COMPLETED,
+            settledAt = today.minusDays(2).atTime(18, 0)
+                .atZone(TaskDateRules.zoneId).toInstant().toEpochMilli(),
+        )
+
+        val result = RecurringTaskSettler.settle(listOf(anchor), today, now)
+
+        assertEquals(listOf(today), result.createdTasks.map { it.startDate })
+        assertTrue(
+            (listOf(anchor) + result.updatedTasks + result.createdTasks)
+                .none { it.status == TaskStatus.PENDING && it.startDate != today },
+        )
+    }
+
+    @Test
+    fun `v3 超过截止日的实例不再生成`() {
+        val anchor = advancedTask(
+            title = "v3 截止",
+            start = today.minusDays(4),
+            rule = "D:1",
+            end = today.minusDays(2),
+        )
+
+        val result = RecurringTaskSettler.settle(listOf(anchor), today, now)
+
+        assertTrue(result.createdTasks.isEmpty())
+        assertEquals(TaskStatus.PASS, result.updatedTasks.single().status)
+    }
+
+    @Test
+    fun `v3 提醒日期按发生日加固定偏移`() {
+        val anchor = advancedTask(
+            title = "v3 正偏移",
+            start = today.minusDays(4),
+            rule = "D:2",
+            reminderDate = today.minusDays(3),
+        )
+
+        val created = RecurringTaskSettler.settle(listOf(anchor), today, now).createdTasks.single()
+
+        assertEquals(today, created.startDate)
+        assertEquals(today.plusDays(1), created.reminderDate)
+    }
+
+    @Test
     fun `occurrence id 与 macOS 和旧周期任务保持一致`() {
         assertEquals(
             "ca7b0dc3-d6fa-57db-ad8f-568c71426692",
@@ -411,6 +690,21 @@ class RecurringTaskSettlerTest {
             ),
         )
     }
+
+    private fun advancedTask(
+        title: String,
+        start: LocalDate,
+        rule: String,
+        end: LocalDate? = null,
+        reminderDate: LocalDate = start,
+    ) = task(title, start, end).copy(
+        scheduleVersion = TaskScheduleRules.ADVANCED_VERSION,
+        repeatEveryDays = 1,
+        repeatRule = rule,
+        reminderMode = "sound",
+        reminderDate = reminderDate,
+        reminderTime = LocalTime.of(19, 0),
+    )
 
     private fun task(
         title: String,

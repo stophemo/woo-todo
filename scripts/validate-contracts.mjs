@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 
 const QUEST_LINE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
+const REMINDER_MODES = new Set(["silent", "sound", "vibrate", "both"]);
 
 const files = [
   "shared/schema/task.schema.json",
@@ -516,7 +517,7 @@ function validateTaskPayload(payload) {
     "periodStart", "deadlineDate", "scheduleVersion", "repeatEveryDays",
     "alarmEnabled", "timezone", "questLine", "state", "recurrence",
     "sortOrder", "createdAt", "updatedAt", "reminderTime", "reminderDate",
-    "settledAt",
+    "repeatRule", "reminderMode", "settledAt",
   ]);
   if (Object.keys(payload).some((key) => !allowedKeys.has(key))) {
     throw new Error("任务 payload 包含未知字段");
@@ -568,8 +569,8 @@ function validateTaskPayload(payload) {
     parseDateKey(deadlineDate);
   }
   const scheduleVersion = payload.scheduleVersion ?? null;
-  if (scheduleVersion !== null && scheduleVersion !== 2) {
-    throw new Error("任务 scheduleVersion 只支持 2，缺失表示旧排期");
+  if (scheduleVersion !== null && scheduleVersion !== 2 && scheduleVersion !== 3) {
+    throw new Error("任务 scheduleVersion 只支持 2 或 3，缺失表示旧排期");
   }
   const repeatEveryDays = payload.repeatEveryDays ?? 1;
   if (repeatEveryDays !== 1 && repeatEveryDays !== 7) {
@@ -588,6 +589,20 @@ function validateTaskPayload(payload) {
   if (scheduleVersion === 2 && payload.timeType !== "day") {
     throw new Error("scheduleVersion 2 仅支持 timeType 为 day 的任务");
   }
+  if (scheduleVersion === 3) {
+    if (payload.timeType !== "day") {
+      throw new Error("scheduleVersion 3 仅支持 timeType 为 day 的任务");
+    }
+    if (typeof payload.periodStart !== "string") {
+      throw new Error("scheduleVersion 3 任务必须指定开始日期");
+    }
+    if (repeatEveryDays !== 1) {
+      throw new Error("scheduleVersion 3 的 repeatEveryDays 只能是 1 或缺失");
+    }
+    if (alarmEnabled) {
+      throw new Error("scheduleVersion 3 不能启用 alarmEnabled");
+    }
+  }
   const reminderTime = payload.reminderTime ?? null;
   const reminderDate = payload.reminderDate ?? null;
   if (reminderDate !== null) {
@@ -598,6 +613,33 @@ function validateTaskPayload(payload) {
   }
   if (alarmEnabled && reminderTime === null) {
     throw new Error("alarmEnabled 必须与 reminderTime 同时设置");
+  }
+  const repeatRule = payload.repeatRule ?? null;
+  if (repeatRule !== null) {
+    if (typeof repeatRule !== "string" || !isValidRepeatRule(repeatRule)) {
+      throw new Error("任务 repeatRule 格式无效");
+    }
+    if (scheduleVersion !== 3) {
+      throw new Error("repeatRule 仅允许用于 scheduleVersion 3 任务");
+    }
+    if (payload.recurrence !== "repeat") {
+      throw new Error("一次性任务不能设置 repeatRule");
+    }
+  }
+  if (scheduleVersion === 3 && payload.recurrence === "repeat" && repeatRule === null) {
+    throw new Error("scheduleVersion 3 重复任务必须设置 repeatRule");
+  }
+  const reminderMode = payload.reminderMode ?? null;
+  if (reminderMode !== null) {
+    if (typeof reminderMode !== "string" || !REMINDER_MODES.has(reminderMode)) {
+      throw new Error("任务 reminderMode 无效");
+    }
+    if (scheduleVersion !== 3) {
+      throw new Error("reminderMode 仅允许用于 scheduleVersion 3 任务");
+    }
+    if (reminderTime === null) {
+      throw new Error("reminderMode 必须与 reminderTime 同时设置");
+    }
   }
   if (payload.timeType === "someday") {
     if (
@@ -652,4 +694,31 @@ function parseDateKey(value) {
     throw new Error("周期起点不是合法公历日期");
   }
   return date;
+}
+
+
+function isValidRepeatRule(value) {
+  if (value === "CN_WORKDAY") return true;
+
+  if (/^D:(?:[1-9]|[1-9][0-9])$/u.test(value)) return true;
+
+  let match = /^W:((?:[1-9]|[1-9][0-9])):([1-7]+)$/u.exec(value);
+  if (match) {
+    const weekdays = [...match[2]].map(Number);
+    return weekdays.length > 0 && weekdays.every((day, index) => (
+      day >= 1
+      && day <= 7
+      && (index === 0 || day > weekdays[index - 1])
+    ));
+  }
+
+  match = /^M:((?:[1-9]|[1-9][0-9])):(L|[1-9]|[12][0-9]|3[01])$/u.exec(value);
+  if (match) return match[2] === "L" || (Number(match[2]) >= 1 && Number(match[2]) <= 31);
+
+  match = /^Y:((?:[1-9]|[1-9][0-9])):([0-9]{2})-([0-9]{2})$/u.exec(value);
+  if (!match) return false;
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const maximumDays = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return maximumDays !== undefined && day >= 1 && day <= maximumDays;
 }

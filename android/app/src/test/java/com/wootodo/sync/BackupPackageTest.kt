@@ -171,6 +171,46 @@ class BackupPackageTest {
     }
 
     @Test
+    fun `备份往返保留v3重复规则与提醒方式`() {
+        val vector = fixture()
+        val task = fixtureTask().copy(
+            recurrence = WireRecurrence.REPEAT,
+            reminderDate = "2026-07-15",
+            reminderTime = "08:30",
+            scheduleVersion = 3,
+            repeatEveryDays = 1,
+            alarmEnabled = false,
+            repeatRule = "CN_WORKDAY",
+            reminderMode = "both",
+        )
+        val sealed = BackupPackageCodec.seal(
+            snapshot = BackupSnapshot(
+                exportedAt = 1_784_259_000_000,
+                tasks = listOf(task),
+                syncCredentials = null,
+            ),
+            passphrase = vector.getString("password"),
+            iterations = vector.getJSONObject("kdf").getInt("iterations"),
+            salt = Base64Url.decode(vector.getJSONObject("kdf").getString("salt")),
+            nonce = Base64Url.decode(vector.getJSONObject("cipher").getString("nonce")),
+        )
+
+        val restored = BackupPackageCodec.open(sealed, vector.getString("password"))
+            .tasks.single()
+        assertEquals(3, restored.scheduleVersion)
+        assertEquals(1, restored.repeatEveryDays)
+        assertEquals(false, restored.alarmEnabled)
+        assertEquals("CN_WORKDAY", restored.repeatRule)
+        assertEquals("both", restored.reminderMode)
+        val plaintext = decryptPlaintext(sealed, vector)
+        assertTrue(plaintext.contains("\"scheduleVersion\":3"))
+        assertTrue(plaintext.contains("\"repeatRule\":\"CN_WORKDAY\""))
+        assertTrue(plaintext.contains("\"reminderMode\":\"both\""))
+        assertFalse(plaintext.contains("\"repeatEveryDays\""))
+        assertFalse(plaintext.contains("\"alarmEnabled\""))
+    }
+
+    @Test
     fun `备份往返保留自定义分类`() {
         val vector = fixture()
         val snapshot = BackupSnapshot(

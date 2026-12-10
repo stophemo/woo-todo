@@ -23,6 +23,16 @@
         <item name="android:windowLightStatusBar">false</item>
     </style>
 
+    <style name="Theme.WooTodo.FullScreenReminder" parent="Theme.WooTodo">
+        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:statusBarColor">@color/ink</item>
+        <item name="android:navigationBarColor">@color/ink</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowShowWallpaper">false</item>
+    </style>
+
     <style name="WooTodo.TimePicker" parent="">
         <item name="android:timePickerMode">clock</item>
     </style>
@@ -43,6 +53,21 @@
         <item name="android:textColor">@color/task_text</item>
         <item name="android:textSize">24sp</item>
         <item name="android:textStyle">bold</item>
+    </style>
+
+    <style name="WooTodo.WeekdayChip" parent="Widget.Material3.Chip.Filter">
+        <item name="android:minWidth">40dp</item>
+        <item name="android:minHeight">40dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:includeFontPadding">false</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">0dp</item>
+        <item name="android:textSize">14sp</item>
+        <item name="checkedIconVisible">false</item>
+        <item name="ensureMinTouchTargetSize">false</item>
+        <item name="chipMinHeight">40dp</item>
+        <item name="chipStartPadding">6dp</item>
+        <item name="chipEndPadding">6dp</item>
     </style>
 
     <style name="WooTodo.ScopeButton" parent="Widget.Material3.CompoundButton.RadioButton">

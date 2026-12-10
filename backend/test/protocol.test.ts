@@ -120,6 +120,29 @@ test("同步请求使用 cursor 作为默认 ack，并校验密文操作", () =>
   );
 });
 
+test("同步 envelope 拒绝任何明文排期字段", () => {
+  const plaintextScheduleFields = {
+    scheduleVersion: 3,
+    repeatEveryDays: 1,
+    alarmEnabled: false,
+    repeatRule: "CN_WORKDAY",
+    reminderMode: "sound",
+  };
+  for (const [field, value] of Object.entries(plaintextScheduleFields)) {
+    assert.throws(
+      () =>
+        parseSyncRequest({
+          cursor: 0,
+          push: [validOperation({ [field]: value })],
+        }),
+      (error: unknown) =>
+        error instanceof ProtocolValidationError &&
+        error.field === "push[0]",
+      `${field} 不得以明文出现在同步 envelope 中`,
+    );
+  }
+});
+
 test("拒绝 ack 超前、nonce 长度错误和超量批次", () => {
   assert.throws(
     () => parseSyncRequest({ cursor: 2, ack: 3 }),

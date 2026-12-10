@@ -11,7 +11,7 @@ import android.net.Uri
 import android.view.View
 import android.widget.RemoteViews
 import com.wootodo.R
-import com.wootodo.WooTodoApplication
+import com.wootodo.data.TaskRepositoryProvider
 import com.wootodo.display.DayCounterPreferences
 import com.wootodo.display.TraditionalCalendarInfo
 import com.wootodo.domain.TaskDateRules
@@ -60,9 +60,10 @@ class TodayWidgetProvider : AppWidgetProvider() {
         val appContext = context.applicationContext
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val repository = (appContext as WooTodoApplication).taskRepository
+                val provider = appContext as? TaskRepositoryProvider ?: return@launch
+                val repository = provider.taskRepository
                 if (repository.toggleCompletion(taskId)) {
-                    (appContext as WooTodoApplication).notifyLocalMutation()
+                    provider.notifyLocalMutation()
                 }
                 TodayWidgetUpdater.updateAll(appContext)
             } finally {

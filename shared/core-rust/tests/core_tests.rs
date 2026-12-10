@@ -4,9 +4,9 @@ use chrono::{FixedOffset, NaiveDate, TimeZone};
 use rusqlite::Connection;
 use tempfile::tempdir;
 use woo_todo_core::{
-    QuestLine, Recurrence, ReminderTime, TaskRepository, TaskState, TimeType, TodoTask,
-    WireDisplayConfigurationPayload, WireQuestLine, WireTaskPayload, calculate_statistics,
-    notification_plans, notification_plans_for_window, occurrence_id, settle,
+    QuestLine, Recurrence, ReminderMode, ReminderTime, TaskRepository, TaskState, TimeType,
+    TodoTask, WireDisplayConfigurationPayload, WireQuestLine, WireTaskPayload,
+    calculate_statistics, notification_plans, notification_plans_for_window, occurrence_id, settle,
 };
 
 fn date(value: &str) -> NaiveDate {
@@ -28,6 +28,16 @@ fn task(id: &str, start: &str, repeats: bool, now: i64) -> TodoTask {
         Some(id.to_owned()),
     )
     .expect("测试任务应有效")
+}
+
+fn v3_task(id: &str, start: &str, rule: &str) -> TodoTask {
+    let mut task = task(id, start, true, 1);
+    task.schedule_version = Some(3);
+    task.repeat_rule = Some(rule.to_owned());
+    task.reminder_mode = Some(ReminderMode::Both);
+    task.alarm_enabled = false;
+    task.validate().expect("v3 测试任务应有效");
+    task
 }
 
 #[test]
@@ -852,7 +862,7 @@ fn repository_migrates_v1_database_without_losing_tasks() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]
@@ -918,7 +928,7 @@ fn repository_rebuilds_legacy_table_that_forbids_someday_reminders() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]
@@ -1810,4 +1820,335 @@ fn wire_rejects_invalid_schedule_fields() {
     payload.reminder_time = None;
     payload.reminder_date = None;
     assert!(payload.validate().is_err());
+}
+
+#[test]
+fn settlement_v3_generates_only_on_occurrence_day_and_is_idempotent() {
+    let mut original = v3_task("00000000-0000-4000-8000-000000000301", "2026-07-24", "D:3");
+    // 显式提前一天提醒，验证偏移会随发生日平移。
+    original.reminder_date = Some(date("2026-07-23"));
+
+    let first = settle(&[original.clone()], date("2026-07-27"), 2, &HashSet::new());
+    assert_eq!(first.generated_task_ids.len(), 1);
+    let generated = first
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("发生日当天应生成当前一期");
+    assert_eq!(generated.period_start, Some(date("2026-07-27")));
+    assert_eq!(generated.schedule_version, Some(3));
+    assert_eq!(generated.repeat_every_days, 1);
+    assert_eq!(generated.repeat_rule.as_deref(), Some("D:3"));
+    assert_eq!(generated.reminder_mode, Some(ReminderMode::Both));
+    // 提醒相对发生日的偏移必须随系列相位平移，而不是跳到“今天”。
+    assert_eq!(generated.reminder_date, Some(date("2026-07-26")));
+
+    // 非发生日不补造上一期，也不预生成下一期；上一期会按单日窗口结束。
+    let off_day = settle(&first.tasks, date("2026-07-28"), 3, &HashSet::new());
+    assert!(off_day.generated_task_ids.is_empty());
+    assert_eq!(off_day.changed_task_ids.len(), 1);
+    assert!(
+        off_day
+            .tasks
+            .iter()
+            .all(|task| task.period_start != Some(date("2026-07-27"))
+                || task.state == TaskState::Pass)
+    );
+
+    let second = settle(&off_day.tasks, date("2026-07-30"), 4, &HashSet::new());
+    let next = second
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("下一发生日应继续生成");
+    assert_eq!(next.period_start, Some(date("2026-07-30")));
+    assert_eq!(next.repeat_rule.as_deref(), Some("D:3"));
+    assert_eq!(next.reminder_date, Some(date("2026-07-29")));
+
+    // 同一发生日重跑不得重复生成或改动任务。
+    let again = settle(&second.tasks, date("2026-07-30"), 5, &HashSet::new());
+    assert_eq!(again.tasks, second.tasks);
+    assert!(again.changed_task_ids.is_empty());
+    assert!(again.generated_task_ids.is_empty());
+}
+
+#[test]
+fn settlement_v3_month_end_and_leap_day_keep_the_original_phase() {
+    let monthly = v3_task(
+        "00000000-0000-4000-8000-000000000302",
+        "2025-01-31",
+        "M:1:31",
+    );
+    let february = settle(&[monthly], date("2025-02-28"), 2, &HashSet::new());
+    let clamped = february
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("月末应夹紧到 2 月最后一天");
+    assert_eq!(clamped.period_start, Some(date("2025-02-28")));
+
+    // 夹紧后的实例不能把相位改成 28 日，下一期仍回到 31 日。
+    let march = settle(&february.tasks, date("2025-03-31"), 3, &HashSet::new());
+    let restored = march
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("三月应回到原始 31 日");
+    assert_eq!(restored.period_start, Some(date("2025-03-31")));
+
+    let yearly = v3_task(
+        "00000000-0000-4000-8000-000000000303",
+        "2024-02-29",
+        "Y:1:02-29",
+    );
+    let common_year = settle(&[yearly], date("2025-02-28"), 4, &HashSet::new());
+    let fallback = common_year
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("平年应夹紧到 2 月 28 日");
+    assert_eq!(fallback.period_start, Some(date("2025-02-28")));
+
+    // 平年的 2 月 28 日之外都不生成；闰年仍回到 2 月 29 日。
+    let off_day = settle(&common_year.tasks, date("2025-03-01"), 5, &HashSet::new());
+    assert!(off_day.generated_task_ids.is_empty());
+    let leap = settle(&off_day.tasks, date("2028-02-29"), 6, &HashSet::new());
+    let restored_leap = leap
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("闰年应回到 2 月 29 日");
+    assert_eq!(restored_leap.period_start, Some(date("2028-02-29")));
+}
+
+#[test]
+fn repository_v3_update_is_explicitly_rejected_without_mutation_and_backup_round_trips() {
+    let directory = tempdir().expect("应创建临时目录");
+    let database = directory.path().join("v3.sqlite3");
+    let mut repository = TaskRepository::open(&database).expect("应打开数据库");
+    let id = repository
+        .create_with_pattern(
+            "工作日复盘",
+            TimeType::Day,
+            date("2026-07-24"),
+            QuestLine::main(),
+            true,
+            Some(ReminderTime::new(9, 30).unwrap()),
+            Some(date("2026-07-23")),
+            None,
+            1,
+            Some(3),
+            1,
+            false,
+            Some("CN_WORKDAY"),
+            Some(ReminderMode::Sound),
+        )
+        .expect("应创建 v3 任务");
+    let stored = repository.find(&id).unwrap().unwrap();
+    assert_eq!(stored.schedule_version, Some(3));
+    assert_eq!(stored.repeat_rule.as_deref(), Some("CN_WORKDAY"));
+    assert_eq!(stored.reminder_mode, Some(ReminderMode::Sound));
+
+    // 旧/Windows 编辑入口只带 v2 字段；必须显式失败，不能清空规则降级。
+    let error = repository
+        .update_with_schedule(
+            &id,
+            "工作日复盘（被改坏）",
+            TimeType::Day,
+            date("2026-07-24"),
+            QuestLine::main(),
+            true,
+            Some(ReminderTime::new(9, 30).unwrap()),
+            Some(date("2026-07-23")),
+            None,
+            2,
+            Some(3),
+            1,
+            false,
+        )
+        .expect_err("v3 编辑必须被显式拒绝");
+    assert!(error.to_string().contains("v3"));
+    let after_rejected = repository.find(&id).unwrap().unwrap();
+    assert_eq!(after_rejected, stored);
+
+    let legacy_error = repository
+        .update(
+            &id,
+            "旧入口",
+            TimeType::Day,
+            date("2026-07-24"),
+            QuestLine::main(),
+            true,
+            Some(ReminderTime::new(9, 30).unwrap()),
+            Some(date("2026-07-23")),
+            None,
+            3,
+        )
+        .expect_err("旧更新入口同样不能静默降级 v3");
+    assert!(legacy_error.to_string().contains("v3"));
+
+    let snapshot = repository.make_backup_snapshot(100, None).unwrap();
+    assert_eq!(snapshot.tasks.len(), 1);
+    assert_eq!(snapshot.tasks[0].repeat_rule.as_deref(), Some("CN_WORKDAY"));
+    assert_eq!(snapshot.tasks[0].reminder_mode, Some(ReminderMode::Sound));
+
+    let target_directory = tempdir().expect("应创建恢复临时目录");
+    let target = target_directory.path().join("restore.sqlite3");
+    let mut restored_repository = TaskRepository::open(&target).unwrap();
+    restored_repository
+        .restore_backup_snapshot(&snapshot)
+        .expect("合法 v3 备份应可恢复");
+    let restored = restored_repository.find(&id).unwrap().unwrap();
+    assert_eq!(restored.repeat_rule.as_deref(), Some("CN_WORKDAY"));
+    assert_eq!(restored.reminder_mode, Some(ReminderMode::Sound));
+    assert_eq!(restored.schedule_version, Some(3));
+
+    // 完成/撤销只改变状态，必须保留 v3 规则与提醒方式。
+    restored_repository.complete(&id, 200).unwrap();
+    let completed = restored_repository.find(&id).unwrap().unwrap();
+    assert_eq!(completed.state, TaskState::Completed);
+    assert_eq!(completed.repeat_rule.as_deref(), Some("CN_WORKDAY"));
+    assert_eq!(completed.reminder_mode, Some(ReminderMode::Sound));
+    restored_repository
+        .reopen_completed(&id, date("2026-07-24"), 201)
+        .unwrap();
+    let reopened = restored_repository.find(&id).unwrap().unwrap();
+    assert_eq!(reopened.state, TaskState::Pending);
+    assert_eq!(reopened.repeat_rule.as_deref(), Some("CN_WORKDAY"));
+    assert_eq!(reopened.reminder_mode, Some(ReminderMode::Sound));
+
+    // 损坏的 v3 备份必须在写入前拒绝，恢复目标保持为空。
+    let invalid_directory = tempdir().expect("应创建失败恢复临时目录");
+    let invalid_target = invalid_directory.path().join("invalid.sqlite3");
+    let mut invalid_repository = TaskRepository::open(&invalid_target).unwrap();
+    let mut invalid_snapshot = snapshot.clone();
+    invalid_snapshot.tasks[0].repeat_rule = None;
+    assert!(invalid_snapshot.validate().is_err());
+    assert!(
+        invalid_repository
+            .restore_backup_snapshot(&invalid_snapshot)
+            .is_err()
+    );
+    assert!(invalid_repository.find(&id).unwrap().is_none());
+}
+
+#[test]
+fn wire_v3_round_trip_preserves_rule_mode_and_rejects_partial_fields() {
+    let original = v3_task(
+        "00000000-0000-4000-8000-000000000304",
+        "2026-07-24",
+        "W:2:13",
+    );
+    let payload = WireTaskPayload::from_task(&original).unwrap();
+    let json = serde_json::to_vec(&payload).unwrap();
+    let decoded: WireTaskPayload = serde_json::from_slice(&json).unwrap();
+    let round_trip = decoded.into_task().unwrap();
+    assert_eq!(round_trip.repeat_rule.as_deref(), Some("W:2:13"));
+    assert_eq!(round_trip.reminder_mode, Some(ReminderMode::Both));
+    assert_eq!(round_trip.schedule_version, Some(3));
+
+    let mut missing_rule = WireTaskPayload::from_task(&original).unwrap();
+    missing_rule.repeat_rule = None;
+    assert!(missing_rule.validate().is_err());
+
+    let mut once_with_rule = WireTaskPayload::from_task(&original).unwrap();
+    once_with_rule.recurrence = Recurrence::Once;
+    assert!(once_with_rule.validate().is_err());
+
+    let mut mode_without_time = WireTaskPayload::from_task(&original).unwrap();
+    mode_without_time.reminder_time = None;
+    mode_without_time.reminder_date = None;
+    assert!(mode_without_time.validate().is_err());
+}
+
+#[test]
+fn notification_v3_default_reminder_mode_is_ordinary_and_requires_time() {
+    let mut task = v3_task("00000000-0000-4000-8000-000000000307", "2026-07-24", "D:1");
+    task.reminder_mode = None;
+    task.reminder_date = Some(date("2026-07-23"));
+    task.validate()
+        .expect("缺省 reminderMode 且有 reminderTime 应合法");
+
+    let plans = notification_plans(&[task.clone()]);
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].fire_date, "2026-07-23");
+    assert_eq!(plans[0].fire_time, "09:30");
+
+    // 反例：没有 reminderTime 时，缺省 mode 也不会凭空产生通知。
+    task.reminder_time = None;
+    task.reminder_date = None;
+    task.validate()
+        .expect("缺省 reminderMode 且无提醒时间仍合法");
+    assert!(notification_plans(&[task]).is_empty());
+}
+
+#[test]
+fn settlement_v3_non_occurrence_anchor_seeds_phase_without_generating() {
+    let mut original = v3_task(
+        "00000000-0000-4000-8000-000000000305",
+        "2026-07-24",
+        "W:2:13",
+    );
+    original.reminder_date = Some(date("2026-07-23"));
+
+    // 周五锚点不是 W:2:13 的发生日，不能当天生成，也不能提醒。
+    let same_day = settle(&[original.clone()], date("2026-07-24"), 2, &HashSet::new());
+    assert!(same_day.generated_task_ids.is_empty());
+    assert!(notification_plans(&[original.clone()]).is_empty());
+
+    // 下一个周一仍不在双周相位内；锚点按单日窗口结束后继续等待 8/3。
+    let monday = settle(&same_day.tasks, date("2026-07-27"), 3, &HashSet::new());
+    assert!(monday.generated_task_ids.is_empty());
+
+    let first = settle(&monday.tasks, date("2026-08-03"), 4, &HashSet::new());
+    let generated = first
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("双周相位的第一期应在 8/3 生成");
+    assert_eq!(generated.period_start, Some(date("2026-08-03")));
+    assert_eq!(generated.reminder_date, Some(date("2026-08-02")));
+}
+
+#[test]
+fn settlement_v3_cn_workday_honors_makeup_and_holiday() {
+    let original = v3_task(
+        "00000000-0000-4000-8000-000000000306",
+        "2026-02-27",
+        "CN_WORKDAY",
+    );
+    // 2026-02-28 是周六调休上班日，必须照常生成。
+    let makeup = settle(&[original], date("2026-02-28"), 2, &HashSet::new());
+    let makeup_task = makeup
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("调休上班日应生成");
+    assert_eq!(makeup_task.period_start, Some(date("2026-02-28")));
+
+    // 2026-04-06 是周一假期，不能生成；次日 4/7 才恢复。
+    let holiday = settle(&makeup.tasks, date("2026-04-06"), 3, &HashSet::new());
+    assert!(holiday.generated_task_ids.is_empty());
+    let resumed = settle(&holiday.tasks, date("2026-04-07"), 4, &HashSet::new());
+    let resumed_task = resumed
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Pending)
+        .expect("假期后首个工作日应生成");
+    assert_eq!(resumed_task.period_start, Some(date("2026-04-07")));
+}
+
+#[test]
+fn notification_window_projects_v3_rule_days_only_with_fixed_offset() {
+    let mut original = v3_task(
+        "00000000-0000-4000-8000-000000000304",
+        "2026-07-24",
+        "W:2:13",
+    );
+    original.reminder_date = Some(date("2026-07-23"));
+
+    let plans = notification_plans_for_window(&[original], date("2026-07-24"), 14, &HashSet::new());
+    let fire_dates: Vec<&str> = plans.iter().map(|plan| plan.fire_date.as_str()).collect();
+    // 锚点 7/24 是周五，不是发生日；首个双周相位是 8/3、8/5，提醒各提前一天。
+    assert_eq!(fire_dates, vec!["2026-08-02", "2026-08-04"]);
 }

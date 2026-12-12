@@ -43,7 +43,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
 import com.wootodo.R
+import com.wootodo.SystemUiTestRule
 import com.wootodo.TestWooTodoApplication
+import com.wootodo.TestUiFocus
 import com.wootodo.domain.SchedulePattern
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskCategories
@@ -65,11 +67,15 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class EditTaskActivityInstrumentedTest {
+    @get:Rule
+    val systemUiRule = SystemUiTestRule()
+
     private val app: TestWooTodoApplication
         get() = ApplicationProvider.getApplicationContext()
 
@@ -1238,7 +1244,10 @@ class EditTaskActivityInstrumentedTest {
                         .text.toString() == expectedTitle
                 ready = categoriesReady && titleReady
             }
-            if (ready) return
+            if (ready) {
+                TestUiFocus.awaitActivityFocus(scenario, "编辑页加载")
+                return
+            }
             Thread.sleep(20)
         }
         fail("编辑页未在 5 秒内加载完成")

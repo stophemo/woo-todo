@@ -18,6 +18,7 @@ usage() {
   MARKETING_VERSION  显示版本，默认读取 Info.plist
   BUILD_NUMBER       构建号，仅允许数字，默认 61
   CODE_SIGN_IDENTITY 签名身份；默认 -（ad-hoc），正式 Developer ID 可保持 Keychain 授权
+  BUILD_ARCH         交叉编译目标架构，仅接受 arm64 或 x86_64；未设置时使用 SwiftPM 默认架构
 EOF
 }
 
@@ -70,6 +71,7 @@ BUNDLE_ID="${BUNDLE_ID:-io.github.stophemo.woo-todo}"
 MARKETING_VERSION="${MARKETING_VERSION:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$TEMPLATE_PLIST")}"
 BUILD_NUMBER="${BUILD_NUMBER:-61}"
 CODE_SIGN_IDENTITY="${CODE_SIGN_IDENTITY:--}"
+BUILD_ARCH="${BUILD_ARCH:-}"
 
 [[ "$BUNDLE_ID" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] \
     || fail "BUNDLE_ID 只能包含字母、数字、点和连字符"
@@ -77,6 +79,8 @@ CODE_SIGN_IDENTITY="${CODE_SIGN_IDENTITY:--}"
 [[ "$MARKETING_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] \
     || fail "MARKETING_VERSION 格式无效"
 [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]] || fail "BUILD_NUMBER 必须是数字"
+[[ -z "$BUILD_ARCH" || "$BUILD_ARCH" == "arm64" || "$BUILD_ARCH" == "x86_64" ]] \
+    || fail "BUILD_ARCH 只能是 arm64 或 x86_64"
 
 require_command swift
 require_command /usr/bin/codesign
@@ -103,8 +107,14 @@ trap cleanup EXIT
 
 printf '正在构建 Release 可执行文件…\n'
 cd -- "$MACOS_DIR"
-swift build -c release --product "$EXECUTABLE_NAME"
-BIN_DIR="$(swift build -c release --show-bin-path)"
+# 仅这两条 swift build 使用 BUILD_ARCH，确保 --show-bin-path 与实际产物目录一致。
+SWIFT_BUILD_ARGS=(build -c release)
+if [[ -n "$BUILD_ARCH" ]]; then
+    printf '目标架构：%s\n' "$BUILD_ARCH"
+    SWIFT_BUILD_ARGS+=(--arch "$BUILD_ARCH")
+fi
+swift "${SWIFT_BUILD_ARGS[@]}" --product "$EXECUTABLE_NAME"
+BIN_DIR="$(swift "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
 BUILT_EXECUTABLE="$BIN_DIR/$EXECUTABLE_NAME"
 [[ -x "$BUILT_EXECUTABLE" ]] || fail "没有找到 Release 产物：$BUILT_EXECUTABLE"
 

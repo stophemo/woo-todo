@@ -75,9 +75,9 @@ jobs:
         run: npm --prefix backend run typecheck
 
   macos:
-    name: macOS 原生测试
-    # 使用官方标准 arm64 Runner；macos-15 近期频繁出现零步骤容量失败。
-    runs-on: macos-26
+    name: macOS 原生测试与 arm64 交叉打包
+    # 标准 arm64 Runner 连续容量失败，改用标准 x64 Runner 原生测试并交叉构建 arm64。
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env:
       # 固定最低支持系统为 macOS 15，避免在新 SDK 上漂移到更高版本。
@@ -86,6 +86,24 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
+      - name: 验证 arm64 目标工具链
+        run: |
+          set -euo pipefail
+          printf '宿主架构：%s\n' "$(uname -m)"
+          SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          test -d "$SDK"
+          PROBE_DIR="$RUNNER_TEMP/woo-todo-arm64-probe"
+          mkdir -p "$PROBE_DIR"
+          printf 'print("arm64 target probe")\n' > "$PROBE_DIR/probe.swift"
+          swiftc -target arm64-apple-macos15.0 \
+            -sdk "$SDK" \
+            "$PROBE_DIR/probe.swift" \
+            -o "$PROBE_DIR/probe"
+          test "$(lipo -archs "$PROBE_DIR/probe")" = "arm64"
+          MINOS="$(vtool -show-build "$PROBE_DIR/probe" | awk '$1 == "minos" { print $2; exit }')"
+          test -n "$MINOS"
+          printf 'arm64 探测产物最低系统：%s\n' "$MINOS"
+
       - name: 显示 Swift 版本
         run: swift --version
 
@@ -93,6 +111,9 @@ jobs:
         run: swift test --package-path macos
 
       - name: 组装并验证 Sparkle 应用包
+        env:
+          # 仅打包阶段交叉编译 arm64，测试仍由宿主原生执行。
+          BUILD_ARCH: arm64
         run: |
           set -euo pipefail
           ./macos/scripts/package-app.sh --dmg

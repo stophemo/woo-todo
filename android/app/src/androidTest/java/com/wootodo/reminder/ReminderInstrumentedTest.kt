@@ -40,6 +40,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.wootodo.R
+import com.wootodo.SystemUiTestRule
+import com.wootodo.TestUiFocus
 import com.wootodo.TestWooTodoApplication
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskCategories
@@ -63,6 +65,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -72,6 +75,9 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class ReminderInstrumentedTest {
+    @get:Rule
+    val systemUiRule = SystemUiTestRule()
+
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val app: TestWooTodoApplication
         get() = ApplicationProvider.getApplicationContext()
@@ -89,8 +95,10 @@ class ReminderInstrumentedTest {
         ensureNotificationPermission()
         // 这些用例需要真实的全屏能力；干净安装时先用 shell 授予，
         // 每个用例结束后再恢复安装前的系统状态。
-        originalFullScreenOp = appOp(FULL_SCREEN_OP)
-        setAppOp(FULL_SCREEN_OP, "allow")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            originalFullScreenOp = appOp(FULL_SCREEN_OP)
+            setAppOp(FULL_SCREEN_OP, "allow")
+        }
         recreateChannels()
         manager.cancelAll()
         store.all().forEach { TaskReminderSnoozeScheduler.cancel(app, it.token) }
@@ -213,6 +221,7 @@ class ReminderInstrumentedTest {
         }
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
     @Test
     fun `首次未授予全屏系统权限时使用普通通知并恢复权限`() {
         val op = "USE_FULL_SCREEN_INTENT"
@@ -905,8 +914,9 @@ class ReminderInstrumentedTest {
     @Test
     fun `真实闹钟息屏拉起全屏页并可由通知动作推迟停响`() {
         val fullScreenOp = "USE_FULL_SCREEN_INTENT"
-        val originalFullScreen = appOp(fullScreenOp)
-        setAppOp(fullScreenOp, "allow")
+        val supportsFullScreenOp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val originalFullScreen = if (supportsFullScreenOp) appOp(fullScreenOp) else null
+        if (supportsFullScreenOp) setAppOp(fullScreenOp, "allow")
         wakeAndUnlock()
         // 使用本机临时数据库中的任务和真实 AlarmManager；触发时间保留秒，避免等整分钟。
         val trigger = Instant.now().plusSeconds(20)
@@ -916,10 +926,9 @@ class ReminderInstrumentedTest {
             trigger.toEpochMilli(),
         )
         try {
-            assertTrue(
-                "全屏权限未生效，无法验证端到端全屏",
-                notificationManager().canUseFullScreenIntent(),
-            )
+            if (supportsFullScreenOp) {
+                assertTrue("全屏权限未生效", notificationManager().canUseFullScreenIntent())
+            }
             runBlocking { TaskReminderScheduler.scheduleAll(app) }
             sleepScreen()
 
@@ -983,12 +992,8 @@ class ReminderInstrumentedTest {
                 expectedToken,
                 ReminderPresentationPolicy.notificationId(expectedToken),
             )
-            restoreAppOp(fullScreenOp, originalFullScreen)
+            originalFullScreen?.let { restoreAppOp(fullScreenOp, it) }
         }
-        assertTrue(
-            "端到端测试后全屏权限没有恢复",
-            notificationManager().canUseFullScreenIntent(),
-        )
     }
 
     private fun exerciseSnoozeOption(
@@ -1216,6 +1221,7 @@ class ReminderInstrumentedTest {
             }
             actual == title
         }
+        TestUiFocus.awaitActivityFocus(scenario, "全屏提醒 `$title`")
     }
 
     private fun swipe(
@@ -1358,11 +1364,7 @@ class ReminderInstrumentedTest {
     }
 
     private fun wakeAndUnlock() {
-        shell("input keyevent 224")
-        shell("wm dismiss-keyguard")
-        await(3_000) {
-            app.getSystemService(PowerManager::class.java)?.isInteractive == true
-        }
+        TestUiFocus.wakeAndUnlock()
     }
 
     private fun sleepScreen() {

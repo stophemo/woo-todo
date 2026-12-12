@@ -31,6 +31,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.replaceText
+import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
@@ -39,6 +40,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import com.wootodo.R
 import com.wootodo.SystemUiTestRule
 import com.wootodo.TestUiFocus
@@ -79,6 +83,7 @@ class ReminderInstrumentedTest {
     val systemUiRule = SystemUiTestRule()
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val device: UiDevice by lazy { UiDevice.getInstance(instrumentation) }
     private val app: TestWooTodoApplication
         get() = ApplicationProvider.getApplicationContext()
     private val store get() = TaskReminderSessionStore(app)
@@ -460,19 +465,28 @@ class ReminderInstrumentedTest {
         for ((minutes, label) in fixed) {
             exerciseSnoozeOption(minutes) {
                 onView(withId(R.id.reminder_snooze)).perform(click())
-                onView(withText(label)).perform(click())
+                onView(withText(label)).inRoot(isDialog()).perform(click())
             }
         }
         exerciseSnoozeOption(120) {
             onView(withId(R.id.reminder_snooze)).perform(click())
-            onView(withText(app.getString(R.string.reminder_snooze_custom))).perform(click())
+            onView(withText(app.getString(R.string.reminder_snooze_custom)))
+                .inRoot(isDialog())
+                .perform(click())
+            // 选择对话框关闭到自定义对话框获得窗口焦点之间存在空档，Espresso
+            // 默认根选择器会落到暂时没有焦点的 Activity 根并等满 10 秒。
+            // 这里先按系统里真实可见的输入框确认第二个弹窗已经出现，
+            // 再把输入和确定限定到 dialog 根内，交互仍然是真实的点击和输入。
+            awaitDialogInput("自定义推迟对话框")
             onView(
                 allOf(
                     isAssignableFrom(EditText::class.java),
                     isDisplayed(),
                 ),
-            ).perform(replaceText("120"))
-            onView(withText(app.getString(R.string.confirm))).perform(click())
+            ).inRoot(isDialog()).perform(replaceText("120"))
+            onView(withText(app.getString(R.string.confirm)))
+                .inRoot(isDialog())
+                .perform(click())
         }
     }
 
@@ -1014,6 +1028,27 @@ class ReminderInstrumentedTest {
             scenario.close()
             store.dismiss(session.token)
         }
+    }
+
+    /**
+     * 用 UiAutomator 等到自定义推迟弹窗里的输入框真的出现在系统窗口里。
+     *
+     * 只等到弹窗根可见还不够：旧弹窗的窗口可能还没被系统移除，Espresso
+     * 会先选中它并在里面找不到控件。这里按实际可见的 EditText 判定，
+     * 确认新弹窗已经就位后再交给 Espresso 在 isDialog() 根内操作。
+     */
+    private fun awaitDialogInput(
+        scope: String,
+        timeoutMillis: Long = 5_000,
+    ) {
+        if (device.wait(Until.hasObject(By.clazz(EditText::class.java)), timeoutMillis)) {
+            return
+        }
+        TestUiFocus.dumpState("等待 $scope 超时")
+        throw AssertionError(
+            "$scope 的输入框未在 ${timeoutMillis}ms 内出现，无法继续界面推迟；" +
+                TestUiFocus.describeState(),
+        )
     }
 
     private fun prepare(

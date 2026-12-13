@@ -482,7 +482,7 @@ class WooTodoApplication : Application(), TaskRepositoryProvider {
         return result
     }
 
-    /** 本地编辑后先合批，避免连续写入触发多次完整 WebDAV 扫描；写入已落入 SQLite outbox。 */
+    /** 用短窗口合并连续本地写入，避免每次编辑都触发完整 WebDAV 扫描。 */
     override fun notifyLocalMutation() {
         TaskReminderScheduler.scheduleAllAsync(this)
         mutationSyncJob?.cancel()
@@ -622,7 +622,7 @@ class WooTodoApplication : Application(), TaskRepositoryProvider {
     private companion object {
         /** 心跳仅用于设备列表展示；与 15 分钟周期同步对齐即可。 */
         const val HEARTBEAT_INTERVAL_MILLIS = 15L * 60L * 1_000L
-        /** 连续编辑合并成一次同步，避免每次输入都跑一轮 WebDAV 扫描。 */
-        const val LOCAL_MUTATION_SYNC_DEBOUNCE_MILLIS = 1_500L
+        /** 短暂合并连续本地写入；相比旧版 1.5 秒明显缩短，同时限制远端扫描频率。 */
+        const val LOCAL_MUTATION_SYNC_DEBOUNCE_MILLIS = 300L
     }
 }

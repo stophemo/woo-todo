@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.NotificationManager
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -96,7 +97,8 @@ class EditTaskActivity : AppCompatActivity() {
     private lateinit var legacyDateNotice: TextView
     private lateinit var reminderSwitch: SwitchCompat
     private lateinit var reminderContainer: View
-    private lateinit var reminderTimeInput: EditText
+    private lateinit var reminderTimeInput: TextView
+    private lateinit var reminderTimeButton: MaterialButton
     private lateinit var reminderLeadInput: EditText
     private lateinit var reminderSoundSwitch: SwitchMaterial
     private lateinit var reminderVibrateSwitch: SwitchMaterial
@@ -246,6 +248,7 @@ class EditTaskActivity : AppCompatActivity() {
         reminderSwitch = findViewById(R.id.reminder_switch)
         reminderContainer = findViewById(R.id.reminder_container)
         reminderTimeInput = findViewById(R.id.reminder_time_input)
+        reminderTimeButton = findViewById(R.id.reminder_time_button)
         reminderLeadInput = findViewById(R.id.reminder_lead_input)
         reminderSoundSwitch = findViewById(R.id.reminder_sound_switch)
         reminderVibrateSwitch = findViewById(R.id.reminder_vibrate_switch)
@@ -385,9 +388,15 @@ class EditTaskActivity : AppCompatActivity() {
             }
             renderReminderControls()
         }
-        installTimeFormatter(reminderTimeInput)
-        reminderTimeInput.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) normalizeTimeInput()
+        reminderTimeButton.setOnClickListener { showReminderTimePicker() }
+        findViewById<Chip>(R.id.reminder_time_morning).setOnClickListener {
+            setReminderTime(LocalTime.of(9, 0))
+        }
+        findViewById<Chip>(R.id.reminder_time_noon).setOnClickListener {
+            setReminderTime(LocalTime.NOON)
+        }
+        findViewById<Chip>(R.id.reminder_time_evening).setOnClickListener {
+            setReminderTime(LocalTime.of(18, 0))
         }
         reminderLeadInput.doAfterTextChanged {
             if (!updatingControls) updateReminderSummary()
@@ -875,10 +884,33 @@ class EditTaskActivity : AppCompatActivity() {
         )
     }
 
+    private fun showReminderTimePicker() {
+        val current = parseTimeInput(reminderTimeInput.text.toString()) ?: DEFAULT_REMINDER_TIME
+        TimePickerDialog(
+            this,
+            { _, hour, minute -> setReminderTime(LocalTime.of(hour, minute)) },
+            current.hour,
+            current.minute,
+            true,
+        ).show()
+    }
+
+    private fun setReminderTime(time: LocalTime) {
+        if (!isEditable) return
+        updatingControls = true
+        reminderTimeInput.setText(time.format(timeFormatter))
+        updatingControls = false
+        updateReminderSummary()
+        reminderTimeButton.text = time.format(timeFormatter)
+    }
+
     private fun renderReminderControls() {
         val enabled = reminderSwitch.isChecked
         reminderContainer.isVisible = enabled
         reminderTimeInput.isEnabled = isEditable
+        reminderTimeButton.isEnabled = isEditable
+        reminderTimeButton.text = parseTimeInput(reminderTimeInput.text.toString())
+            ?.format(timeFormatter) ?: getString(R.string.editor_time_hint)
         reminderLeadInput.isEnabled = isEditable
         reminderSoundSwitch.isEnabled = isEditable
         reminderVibrateSwitch.isEnabled = isEditable
@@ -1029,6 +1061,10 @@ class EditTaskActivity : AppCompatActivity() {
         endDateButton.isEnabled = editable
         reminderSwitch.isEnabled = editable
         reminderTimeInput.isEnabled = editable
+        reminderTimeButton.isEnabled = editable
+        findViewById<Chip>(R.id.reminder_time_morning).isEnabled = editable
+        findViewById<Chip>(R.id.reminder_time_noon).isEnabled = editable
+        findViewById<Chip>(R.id.reminder_time_evening).isEnabled = editable
         reminderLeadInput.isEnabled = editable
         reminderSoundSwitch.isEnabled = editable
         reminderVibrateSwitch.isEnabled = editable
@@ -1259,8 +1295,7 @@ class EditTaskActivity : AppCompatActivity() {
             null
         }
         if (reminderEnabled && reminderTime == null) {
-            reminderTimeInput.error = getString(R.string.editor_reminder_time_invalid)
-            reminderTimeInput.requestFocus()
+            Toast.makeText(this, R.string.editor_reminder_time_invalid, Toast.LENGTH_SHORT).show()
             return
         }
         val lead = if (reminderEnabled) parseLeadDays() else 0
@@ -1523,30 +1558,6 @@ class EditTaskActivity : AppCompatActivity() {
                 Toast.LENGTH_SHORT,
             ).show()
         }
-    }
-
-    private fun installTimeFormatter(input: EditText) {
-        input.doAfterTextChanged { editable ->
-            if (updatingControls) return@doAfterTextChanged
-            val raw = editable?.toString().orEmpty()
-            if (raw.length == 4 && raw.all(Char::isDigit)) {
-                updatingControls = true
-                editable?.replace(0, editable.length, "${raw.substring(0, 2)}:${raw.substring(2)}")
-                updatingControls = false
-            }
-            updateReminderSummary()
-        }
-    }
-
-    private fun normalizeTimeInput() {
-        val time = parseTimeInput(reminderTimeInput.text.toString()) ?: return
-        val text = time.format(timeFormatter)
-        if (reminderTimeInput.text.toString() != text) {
-            updatingControls = true
-            reminderTimeInput.setText(text)
-            updatingControls = false
-        }
-        updateReminderSummary()
     }
 
     private fun installYearFormatter(input: EditText) {

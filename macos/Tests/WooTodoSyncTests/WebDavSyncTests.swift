@@ -203,6 +203,34 @@ struct WebDavSyncTests {
         #expect(counter.value == 1)
     }
 
+    @Test("标准 429 遵循 Retry-After 并停止短间隔重试")
+    func rateLimited429WithRetryAfterIsNotRetried() async throws {
+        let counter = WebDavRequestCounter()
+        WebDavMockURLProtocol.handler = { request in
+            _ = counter.next()
+            return (
+                try makeResponse(request, status: 429, headers: ["Retry-After": "120"]),
+                Data()
+            )
+        }
+        defer { WebDavMockURLProtocol.handler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [WebDavMockURLProtocol.self]
+        let client = try WebDavClient(
+            account: account(),
+            identity: identity(),
+            session: URLSession(configuration: configuration),
+            retryDelaysNanoseconds: [0, 0, 0],
+            retrySleep: { _ in }
+        )
+
+        await #expect(throws: WebDavError.rateLimited(retryAfter: 120)) {
+            try await client.get(path: ["v1", "personal-vault", "ops"])
+        }
+        #expect(counter.value == 1)
+    }
+
     @Test("分片未变化时只读取根目录，变化时只重读该分片")
     func shardListingCacheAvoidsFullScan() async throws {
         let server = FakeWebDavServer()

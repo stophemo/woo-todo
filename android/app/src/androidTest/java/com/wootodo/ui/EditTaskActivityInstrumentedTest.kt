@@ -29,12 +29,10 @@ import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.pressImeActionButton
 import androidx.test.espresso.action.ViewActions.replaceText
 import androidx.test.espresso.action.ViewActions.scrollTo
-import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.Visibility
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
-import androidx.test.espresso.matcher.ViewMatchers.withClassName
 import androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
@@ -246,25 +244,22 @@ class EditTaskActivityInstrumentedTest {
     }
 
     @Test
-    fun `输入 1900 自动成为十九点且不使用钟面`() {
-        val title = "数字十九点"
+    fun `提醒可用时间选择器与常用时段快速设置`() {
+        val title = "常用提醒时间"
         val scenario = launch(null)
         try {
             awaitReady(scenario)
             onView(withId(R.id.title_input)).perform(replaceText(title))
             setSwitch(scenario, R.id.reminder_switch, true)
-            onView(withId(R.id.reminder_time_input)).perform(scrollTo(), replaceText("1900"))
-            closeSoftKeyboard()
+            onView(withId(R.id.reminder_time_evening)).perform(scrollTo(), click())
             scenario.onActivity { activity ->
-                assertEquals(
-                    "19:00",
-                    activity.findViewById<EditText>(R.id.reminder_time_input).text.toString(),
-                )
+                assertEquals("18:00", activity.findViewById<Button>(R.id.reminder_time_button).text.toString())
             }
-            onView(withClassName(containsString("TimePicker"))).check(doesNotExist())
+            onView(withId(R.id.reminder_time_button)).perform(scrollTo(), click())
+            onView(withText(android.R.string.cancel)).perform(click())
             save()
             val task = awaitTask(title)
-            assertEquals(LocalTime.of(19, 0), task.reminderTime)
+            assertEquals(LocalTime.of(18, 0), task.reminderTime)
             assertNull(task.reminderDate)
             assertEquals("both", task.reminderMode)
         } finally {
@@ -280,7 +275,7 @@ class EditTaskActivityInstrumentedTest {
             awaitReady(scenario)
             onView(withId(R.id.title_input)).perform(replaceText(title))
             setSwitch(scenario, R.id.reminder_switch, true)
-            onView(withId(R.id.reminder_time_input)).perform(scrollTo(), replaceText("0730"))
+            onView(withId(R.id.reminder_time_morning)).perform(scrollTo(), click())
             setSwitch(scenario, R.id.reminder_vibrate_switch, false)
 
             scenario.recreate()
@@ -292,14 +287,11 @@ class EditTaskActivityInstrumentedTest {
                 assertFalse(
                     activity.findViewById<SwitchCompat>(R.id.reminder_vibrate_switch).isChecked,
                 )
-                assertEquals(
-                    "07:30",
-                    activity.findViewById<EditText>(R.id.reminder_time_input).text.toString(),
-                )
+                assertEquals("09:00", activity.findViewById<Button>(R.id.reminder_time_button).text.toString())
             }
             save()
             val task = awaitTask(title)
-            assertEquals(LocalTime.of(7, 30), task.reminderTime)
+            assertEquals(LocalTime.of(9, 0), task.reminderTime)
             assertEquals("sound", task.reminderMode)
             assertEquals(1, task.repeatEveryDays)
             assertFalse(task.alarmEnabled)
@@ -860,15 +852,14 @@ class EditTaskActivityInstrumentedTest {
         val scenario = launch(id)
         try {
             awaitReady(scenario, title)
-            onView(withId(R.id.reminder_time_input))
-                .perform(scrollTo(), replaceText("0930"))
+            onView(withId(R.id.reminder_time_noon)).perform(scrollTo(), click())
             save()
             val task = awaitTask(id) { it.scheduleVersion == TaskScheduleRules.ADVANCED_VERSION }
             assertEquals(TaskScheduleRules.ADVANCED_VERSION, task.scheduleVersion)
             assertEquals("W:1:$weekday", task.repeatRule)
             assertEquals(1, task.repeatEveryDays)
             assertFalse(task.alarmEnabled)
-            assertEquals(LocalTime.of(9, 30), task.reminderTime)
+            assertEquals(LocalTime.of(12, 0), task.reminderTime)
             assertEquals("both", task.reminderMode)
         } finally {
             scenario.close()
@@ -1073,6 +1064,9 @@ class EditTaskActivityInstrumentedTest {
                 assertFalse(activity.findViewById<View>(R.id.save_button).isVisible)
                 assertFalse(activity.findViewById<View>(R.id.delete_button).isVisible)
                 assertFalse(activity.findViewById<EditText>(R.id.title_input).isEnabled)
+                assertFalse(activity.findViewById<View>(R.id.reminder_time_morning).isEnabled)
+                assertFalse(activity.findViewById<View>(R.id.reminder_time_noon).isEnabled)
+                assertFalse(activity.findViewById<View>(R.id.reminder_time_evening).isEnabled)
                 assertTrue(activity.findViewById<View>(R.id.settled_notice).isVisible)
             }
         } finally {

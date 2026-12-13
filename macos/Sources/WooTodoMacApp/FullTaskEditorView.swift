@@ -18,6 +18,12 @@ enum FullTaskEditorMode {
     case edit(TodoTask)
 }
 
+private enum RepeatPreset: Hashable {
+    case once
+    case daily
+    case weekly
+}
+
 struct FullTaskEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
@@ -91,122 +97,99 @@ struct FullTaskEditorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(spacing: 0) {
             Text(isEditing ? "编辑任务" : "新增任务")
                 .font(.title2.weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 20)
+                .padding(.bottom, 8)
 
-            TextField("一句话写下要做的事", text: $title)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(commit)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("标签")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField(
-                    "可留空，输入新名称会自动创建",
-                    text: $categoryName
-                )
-                .textFieldStyle(.roundedBorder)
-                .onChange(of: categoryName) { _, _ in
-                    categoryError = nil
-                }
-                if let categoryError {
-                    Text(categoryError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-                if persistCategories != nil {
-                    Button("管理标签") {
-                        showingCategories = true
+            Form {
+                Section("任务") {
+                    TextField("一句话写下要做的事", text: $title)
+                        .onSubmit(commit)
+                    TextField("标签（可留空）", text: $categoryName)
+                        .onChange(of: categoryName) { _, _ in categoryError = nil }
+                    if let categoryError {
+                        Text(categoryError).font(.caption).foregroundStyle(.red)
                     }
-                    .font(.caption)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                if allowsUndatedEditing {
-                    Toggle("设置任务日期", isOn: $hasStartDate)
-                }
-                if hasStartDate {
-                    DatePicker("任务日期", selection: $startDate, displayedComponents: .date)
-                        .disabled(isPatternTask)
-                    if isPatternTask {
-                        Text("高级重复规则按首期自动推进；这里不能修改任务日期，以免误推进。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    if persistCategories != nil {
+                        Button("管理标签") { showingCategories = true }
                     }
-                    Toggle("设置截止日期", isOn: $endDateEnabled)
-                    if endDateEnabled {
-                        DatePicker("截止日期", selection: $endDate, displayedComponents: .date)
-                        Text("截止日包含当天；关闭开关表示没有截止，任务会一直有效。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if startDate > endDate {
-                            Text("任务日期不能晚于截止日期")
+                }
+
+                Section("安排") {
+                    if allowsUndatedEditing {
+                        Toggle("设置任务日期", isOn: $hasStartDate)
+                    }
+                    if hasStartDate {
+                        DatePicker("任务日期", selection: $startDate, displayedComponents: .date)
+                            .disabled(isPatternTask)
+                        if isPatternTask {
+                            Label("重复规则：\(patternRuleLabel)", systemImage: "repeat")
                                 .font(.caption)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(.secondary)
                         }
-                    }
-                } else {
-                    Text("这是旧版无日期任务，可保持未安排；设置日期后按新规则保存。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if hasStartDate {
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("重复", isOn: $repeatEnabled)
-                        .disabled(isV3Task)
-                    if isPatternTask {
-                        Text("重复规则：\(patternRuleLabel)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("高级规则请在支持 v3 的客户端编辑；这里保留原规则。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else if isV3Task {
-                        Text("这是 v3 一次性任务；改成规则重复请使用支持 v3 的客户端。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else if repeatEnabled {
-                        Picker("重复周期", selection: $repeatWeekly) {
-                            Text("每天").tag(false)
-                            Text("每周").tag(true)
-                        }
-                        .pickerStyle(.segmented)
+                        Toggle("设置截止日期", isOn: $endDateEnabled)
                         if endDateEnabled {
-                            Text("每一期从各自的日期开始，截止日始终按上面设置的系列截止日。")
+                            DatePicker("截止日期", selection: $endDate, displayedComponents: .date)
+                            Text(startDate > endDate
+                                 ? "任务日期不能晚于截止日期"
+                                 : "截止日包含当天；关闭后任务持续进行。")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("没有截止日，会按周期一直生成。")
+                                .foregroundStyle(startDate > endDate ? .red : .secondary)
+                        }
+
+                        if !isV3Task {
+                            Picker("重复", selection: repeatPreset) {
+                                Text("不重复").tag(RepeatPreset.once)
+                                Text("每天").tag(RepeatPreset.daily)
+                                Text("每周").tag(RepeatPreset.weekly)
+                            }
+                            .pickerStyle(.segmented)
+                            if repeatEnabled {
+                                Text(endDateEnabled
+                                     ? "每一期按所选周期生成；截止日包含当天。"
+                                     : "持续重复；需要停止时再设置截止日期。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else if !isPatternTask {
+                            Label("一次性任务", systemImage: "calendar")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("提醒", isOn: $reminderEnabled)
-                if reminderEnabled {
-                    DatePicker("提醒日期", selection: $reminderDate, displayedComponents: .date)
-                    DatePicker("提醒时间", selection: $reminderClock, displayedComponents: .hourAndMinute)
-                    Toggle("系统闹钟", isOn: $alarmEnabled)
-                        .disabled(isV3Task)
-                    if isV3Task {
-                        Text("v3 任务只支持提醒方式，不支持系统闹钟；请在支持 v3 的客户端编辑。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     } else {
-                        Text("系统闹钟仅作用于 Android；macOS 使用本地通知。")
+                        Text("这是旧版无日期任务；可继续保持未安排。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("提醒") {
+                    Toggle("开启提醒", isOn: $reminderEnabled)
+                    if reminderEnabled {
+                        DatePicker("提醒日期", selection: $reminderDate, displayedComponents: .date)
+                        HStack {
+                            DatePicker("提醒时间", selection: $reminderClock, displayedComponents: .hourAndMinute)
+                            Menu("常用时间") {
+                                reminderTimePreset("早上 9:00", hour: 9)
+                                reminderTimePreset("中午 12:00", hour: 12)
+                                reminderTimePreset("晚上 18:00", hour: 18)
+                            }
+                        }
+                        Toggle("系统闹钟", isOn: $alarmEnabled)
+                            .disabled(isV3Task)
+                        Text(isV3Task
+                             ? "系统闹钟仅在 Android 生效；已有规则与提醒方式会原样保留。"
+                             : "macOS 使用本地通知；系统闹钟仅在 Android 生效。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
             }
+            .formStyle(.grouped)
 
             HStack {
                 Spacer()
@@ -218,9 +201,10 @@ struct FullTaskEditorView: View {
                         hasStartDate && endDateEnabled && startDate > endDate
                     ))
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
-        .padding(22)
-        .frame(width: 430)
+        .frame(width: 480, height: 650)
         .sheet(isPresented: $showingCategories) {
             TaskCategorySettingsView(
                 categories: localCategories,
@@ -241,9 +225,7 @@ struct FullTaskEditorView: View {
             }
         }
         .onChange(of: endDateEnabled) { _, enabled in
-            if enabled && endDate < startDate {
-                endDate = startDate
-            }
+            if enabled && endDate < startDate { endDate = startDate }
         }
         .onChange(of: startDate) { _, value in
             if endDate < value { endDate = value }
@@ -258,6 +240,31 @@ struct FullTaskEditorView: View {
         }
         .onChange(of: reminderEnabled) { _, enabled in
             if !enabled { alarmEnabled = false }
+        }
+    }
+
+    private var repeatPreset: Binding<RepeatPreset> {
+        Binding(
+            get: {
+                guard repeatEnabled else { return .once }
+                return repeatWeekly ? .weekly : .daily
+            },
+            set: { value in
+                repeatEnabled = value != .once
+                repeatWeekly = value == .weekly
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func reminderTimePreset(_ title: String, hour: Int) -> some View {
+        Button(title) {
+            reminderClock = Calendar.current.date(
+                bySettingHour: hour,
+                minute: 0,
+                second: 0,
+                of: reminderClock
+            ) ?? reminderClock
         }
     }
 

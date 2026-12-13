@@ -30,7 +30,7 @@
                 android:layout_height="44dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/back"
-                app:tint="@color/ink"
+                app:tint="@color/task_text"
                 app:srcCompat="@drawable/ic_arrow_back" />
 
             <TextView
@@ -40,7 +40,7 @@
                 android:layout_marginStart="4dp"
                 android:layout_weight="1"
                 android:text="@string/add_task"
-                android:textColor="@color/ink"
+                android:textColor="@color/task_text"
                 android:textSize="18sp"
                 android:textStyle="bold" />
 
@@ -84,7 +84,7 @@
             android:minHeight="88dp"
             android:paddingTop="14dp"
             android:paddingBottom="18dp"
-            android:textColor="@color/ink"
+            android:textColor="@color/task_text"
             android:textColorHint="@color/muted"
             android:textSize="28sp"
             android:textStyle="bold" />
@@ -117,7 +117,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/editor_schedule"
-                    android:textColor="@color/ink"
+                    android:textColor="@color/task_text"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
@@ -314,7 +314,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="@string/editor_every"
-                            android:textColor="@color/ink"
+                            android:textColor="@color/task_text"
                             android:textSize="15sp" />
 
                         <EditText
@@ -327,7 +327,7 @@
                             android:inputType="number"
                             android:maxLength="2"
                             android:text="1"
-                            android:textColor="@color/ink"
+                            android:textColor="@color/task_text"
                             android:textSize="16sp" />
                     </LinearLayout>
 
@@ -392,7 +392,7 @@
                             android:hint="@string/editor_day_of_month_hint"
                             android:inputType="number"
                             android:maxLength="2"
-                            android:textColor="@color/ink"
+                            android:textColor="@color/task_text"
                             android:textColorHint="@color/muted"
                             android:textSize="16sp" />
 
@@ -402,7 +402,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="14dp"
                             android:text="@string/editor_month_last"
-                            android:textColor="@color/ink"
+                            android:textColor="@color/task_text"
                             android:textSize="15sp" />
                     </LinearLayout>
 
@@ -425,7 +425,7 @@
                             android:hint="@string/editor_mmdd_hint"
                             android:inputType="text"
                             android:maxLength="5"
-                            android:textColor="@color/ink"
+                            android:textColor="@color/task_text"
                             android:textColorHint="@color/muted"
                             android:textSize="16sp" />
                     </LinearLayout>
@@ -463,7 +463,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/editor_dates_toggle"
-                        android:textColor="@color/ink"
+                        android:textColor="@color/task_text"
                         android:textSize="15sp" />
 
                     <TextView
@@ -513,7 +513,7 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:text="@string/editor_deadline"
-                            android:textColor="@color/ink"
+                            android:textColor="@color/task_text"
                             android:textSize="15sp" />
 
                         <com.google.android.material.switchmaterial.SwitchMaterial
@@ -576,7 +576,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:text="@string/editor_reminder"
-                    android:textColor="@color/ink"
+                    android:textColor="@color/task_text"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
@@ -604,24 +604,61 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/editor_reminder_time"
-                        android:textColor="@color/ink"
+                        android:textColor="@color/task_text"
                         android:textSize="15sp" />
 
-                    <EditText
-                        android:id="@+id/reminder_time_input"
-                        android:layout_width="92dp"
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/reminder_time_button"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
                         android:layout_height="44dp"
                         android:layout_marginStart="12dp"
-                        android:backgroundTint="@color/line"
-                        android:digits="0123456789:"
-                        android:gravity="center"
-                        android:hint="@string/editor_time_hint"
-                        android:inputType="number"
-                        android:maxLength="5"
-                        android:textColor="@color/ink"
-                        android:textColorHint="@color/muted"
-                        android:textSize="17sp" />
+                        android:minWidth="104dp"
+                        android:text="09:00"
+                        android:textAllCaps="false"
+                        android:textSize="17sp"
+                        app:icon="@drawable/ic_clock"
+                        app:iconGravity="textStart"
+                        app:iconPadding="8dp" />
+
+                    <!-- 保留标准化的时分值，便于旧草稿与保存逻辑保持幂等。 -->
+                    <TextView
+                        android:id="@+id/reminder_time_input"
+                        android:layout_width="1dp"
+                        android:layout_height="1dp"
+                        android:visibility="gone"
+                        android:importantForAccessibility="no" />
                 </LinearLayout>
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/reminder_quick_times"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    app:chipSpacingHorizontal="6dp"
+                    app:singleLine="true">
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/reminder_time_morning"
+                        style="@style/Widget.Material3.Chip.Assist"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="09:00" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/reminder_time_noon"
+                        style="@style/Widget.Material3.Chip.Assist"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="12:00" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/reminder_time_evening"
+                        style="@style/Widget.Material3.Chip.Assist"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="18:00" />
+                </com.google.android.material.chip.ChipGroup>
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -634,7 +671,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/editor_reminder_lead"
-                        android:textColor="@color/ink"
+                        android:textColor="@color/task_text"
                         android:textSize="15sp" />
 
                     <EditText
@@ -647,7 +684,7 @@
                         android:inputType="number"
                         android:maxLength="2"
                         android:text="0"
-                        android:textColor="@color/ink"
+                        android:textColor="@color/task_text"
                         android:textSize="16sp" />
 
                     <TextView
@@ -671,7 +708,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="@string/editor_sound"
-                        android:textColor="@color/ink"
+                        android:textColor="@color/task_text"
                         android:textSize="15sp" />
 
                     <com.google.android.material.switchmaterial.SwitchMaterial
@@ -680,7 +717,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="18dp"
                         android:text="@string/editor_vibrate"
-                        android:textColor="@color/ink"
+                        android:textColor="@color/task_text"
                         android:textSize="15sp" />
                 </LinearLayout>
 
@@ -751,7 +788,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/tag_label"
-                    android:textColor="@color/ink"
+                    android:textColor="@color/task_text"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 

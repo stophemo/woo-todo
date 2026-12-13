@@ -136,6 +136,26 @@ class WebDavOperationTest {
     }
 
     @Test
+    fun `标准429遵循RetryAfter并停止短间隔重试`() {
+        val requests = AtomicInteger()
+        val client = clientWith { chain ->
+            requests.incrementAndGet()
+            response(
+                chain.request(),
+                429,
+                headers = mapOf("Retry-After" to "120"),
+            )
+        }
+
+        val error = assertThrows(WebDavException.RateLimited::class.java) {
+            client.get(listOf("v1", "personal-vault", "ops"))
+        }
+
+        assertEquals(120L, error.retryAfterSeconds)
+        assertEquals(1, requests.get())
+    }
+
+    @Test
     fun `WebDAV服务连续三次503后会重试并继续创建目录`() {
         val requests = AtomicInteger()
         val client = clientWith { chain ->

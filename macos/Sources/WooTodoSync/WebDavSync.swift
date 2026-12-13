@@ -859,6 +859,11 @@ public final class WebDavClient: WebDavPairingFileTransport, @unchecked Sendable
                         retryAfter: Self.retryAfterSeconds(http)
                     )
                 }
+                // 标准 429 已给出 Retry-After 时不再按 1/2/4 秒盲重试，避免加剧服务端限流。
+                if http.statusCode == 429,
+                   let retryAfter = Self.retryAfterSeconds(http) {
+                    throw WebDavError.rateLimited(retryAfter: retryAfter)
+                }
                 guard Self.retryableHTTPStatuses.contains(http.statusCode),
                       retryIndex < retryDelaysNanoseconds.count else {
                     throw WebDavError.http(http.statusCode)

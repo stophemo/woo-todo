@@ -35,6 +35,21 @@ jobs:
           test -s "$NOTES_FILE"
           grep -q '[^[:space:]]' "$NOTES_FILE"
 
+      - name: 发布预检（版本、README、官网触发器与 main）
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERCEL_DEPLOY_HOOK: ${{ secrets.VERCEL_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          node scripts/validate-release-preflight.mjs "$GITHUB_REF_NAME"
+          test -n "$VERCEL_DEPLOY_HOOK"
+          STATUS="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...main" --jq .status)"
+          if [[ "$STATUS" != "ahead" && "$STATUS" != "identical" ]]; then
+            echo "tag 提交尚未进入 main（compare status=${STATUS}），停止构建与发布" >&2
+            exit 1
+          fi
+
   android:
     name: 构建 Android 正式安装包
     needs: validate-tag
@@ -441,10 +456,5 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$VERCEL_DEPLOY_HOOK"
-          STATUS="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...main" --jq .status)"
-          if [[ "$STATUS" != "ahead" && "$STATUS" != "identical" ]]; then
-            echo "tag 提交尚未进入 main（compare status=${STATUS}），拒绝触发官网部署" >&2
-            exit 1
-          fi
           curl -fsS --retry 3 --retry-connrefused --max-time 30 -X POST "$VERCEL_DEPLOY_HOOK" >/dev/null
           echo "已触发官网重新部署"

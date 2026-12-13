@@ -1008,6 +1008,12 @@ class WebDavClient(
                     WebDavRateLimit.retryAfterSeconds(result.retryAfter)
                 )
             }
+            // 标准 429 已给出 Retry-After 时不再按 1/2/4 秒盲重试，避免加剧服务端限流。
+            if (result.code == 429) {
+                WebDavRateLimit.retryAfterSeconds(result.retryAfter)?.let { retryAfter ->
+                    throw WebDavException.RateLimited(retryAfter)
+                }
+            }
             if (!WebDavRetryPolicy.isRetryableHttpStatus(result.code) ||
                 retryIndex >= retryDelaysMillis.size
             ) {

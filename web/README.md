@@ -30,6 +30,6 @@ Vercel 项目根目录已配置为 `web/`，构建命令与输出目录由 `verc
 vercel deploy --cwd web --prod
 ```
 
-发布流程在 GitHub Release 创建完成后调用仓库 Secret `VERCEL_DEPLOY_HOOK`，触发官网重新构建，因此页面版本号和下载镜像会自动跟随最新 Release。该 Secret 对应 Vercel 项目中指向 `main` 的 Deploy Hook。
+发布前先运行 `npm run prepare:release -- v主版本.次版本.修订版本`：脚本同步 `package.json`、Android、macOS 与 README 的正式版下载信息，并创建 GitHub Release 说明模板；编辑模板后再检查。GitHub Actions 预检会验证源码版本与 tag 一致、README 下载信息已更新、发布说明不是未填写模板、tag 已进入 `main`，且官网 Deploy Hook 已配置；漏项会在构建安装包前失败。GitHub Release 创建完成后，流程调用仓库 Secret `VERCEL_DEPLOY_HOOK` 触发官网重新构建；主页版本号和下载镜像由 `build.mjs` 从 GitHub 最新正式 Release 自动生成，不需要手工改主页版本。
 
 页面不包含追踪脚本，也不需要安装依赖。

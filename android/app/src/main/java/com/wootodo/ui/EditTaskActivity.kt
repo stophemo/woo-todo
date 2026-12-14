@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.NotificationManager
-import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,12 +12,14 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog as AppCompatAlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
@@ -28,6 +29,7 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.wootodo.R
 import com.wootodo.data.TaskRepository
@@ -885,14 +887,79 @@ class EditTaskActivity : AppCompatActivity() {
     }
 
     private fun showReminderTimePicker() {
+        val content = layoutInflater.inflate(R.layout.dialog_reminder_time, null)
+        val hourInput = content.findViewById<EditText>(R.id.time_hour_input)
+        val minuteInput = content.findViewById<EditText>(R.id.time_minute_input)
+        val hint = content.findViewById<TextView>(R.id.time_input_hint)
         val current = parseTimeInput(reminderTimeInput.text.toString()) ?: DEFAULT_REMINDER_TIME
-        TimePickerDialog(
-            this,
-            { _, hour, minute -> setReminderTime(LocalTime.of(hour, minute)) },
-            current.hour,
-            current.minute,
-            true,
-        ).show()
+        hourInput.setText(String.format(Locale.US, "%02d", current.hour))
+        minuteInput.setText(String.format(Locale.US, "%02d", current.minute))
+        val defaultHint = getString(R.string.reminder_time_input_hint)
+        val invalidHint = getString(R.string.editor_reminder_time_invalid)
+        fun resetHint() {
+            hint.text = defaultHint
+            hint.setTextColor(ContextCompat.getColor(this, R.color.muted))
+        }
+        hourInput.doAfterTextChanged {
+            resetHint()
+            // 两位小时合法后自动跳到分钟，减少一次点按。
+            if (hourInput.text.length == 2 && hourInput.hasFocus()) {
+                val hour = hourInput.text.toString().toIntOrNull()
+                if (hour != null && hour in 0..23) {
+                    hourInput.post {
+                        if (hourInput.hasFocus() && hourInput.text.length == 2) {
+                            minuteInput.requestFocus()
+                            minuteInput.selectAll()
+                        }
+                    }
+                }
+            }
+        }
+        minuteInput.doAfterTextChanged { resetHint() }
+        hourInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_NEXT) {
+                minuteInput.requestFocus()
+                minuteInput.selectAll()
+                true
+            } else {
+                false
+            }
+        }
+        val dialog = MaterialAlertDialogBuilder(this, R.style.Theme_WooTodo_TimeDialog)
+            .setTitle(R.string.reminder_time_picker_title)
+            .setView(content)
+            .setPositiveButton(R.string.confirm, null)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        fun confirm() {
+            val hour = hourInput.text.toString().toIntOrNull()
+            val minute = minuteInput.text.toString().toIntOrNull()
+            if (hour == null || hour !in 0..23 || minute == null || minute !in 0..59) {
+                hint.text = invalidHint
+                hint.setTextColor(ContextCompat.getColor(this, R.color.orange_text))
+                val invalidField = if (hour == null || hour !in 0..23) hourInput else minuteInput
+                invalidField.requestFocus()
+                invalidField.selectAll()
+                return
+            }
+            dialog.dismiss()
+            setReminderTime(LocalTime.of(hour, minute))
+        }
+        minuteInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                confirm()
+                true
+            } else {
+                false
+            }
+        }
+        dialog.setOnShowListener {
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            dialog.getButton(AppCompatAlertDialog.BUTTON_POSITIVE).setOnClickListener { confirm() }
+            hourInput.requestFocus()
+            hourInput.selectAll()
+        }
+        dialog.show()
     }
 
     private fun setReminderTime(time: LocalTime) {

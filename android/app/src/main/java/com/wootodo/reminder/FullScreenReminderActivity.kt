@@ -15,6 +15,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.wootodo.R
 import com.wootodo.data.TaskRepositoryProvider
 import com.wootodo.ui.EditTaskActivity
@@ -353,7 +354,7 @@ class FullScreenReminderActivity : AppCompatActivity() {
             .map { minutes -> snoozeLabel(minutes) }
             .toMutableList()
         labels += getString(R.string.reminder_snooze_custom)
-        val dialog = AlertDialog.Builder(this)
+        val dialog = MaterialAlertDialogBuilder(this, R.style.Theme_WooTodo_FullScreenReminder_Dialog)
             .setTitle(R.string.reminder_snooze_title)
             .setItems(labels.toTypedArray()) { _, index ->
                 if (index < ReminderPresentationPolicy.SNOOZE_OPTIONS_MINUTES.size) {
@@ -379,7 +380,7 @@ class FullScreenReminderActivity : AppCompatActivity() {
             setText("15")
             setSelection(text.length)
         }
-        val dialog = AlertDialog.Builder(this)
+        val dialog = MaterialAlertDialogBuilder(this, R.style.Theme_WooTodo_FullScreenReminder_Dialog)
             .setTitle(R.string.reminder_snooze_custom_title)
             .setMessage(
                 getString(

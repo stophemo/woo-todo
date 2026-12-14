@@ -230,11 +230,12 @@
     <string name="reminder_snooze_custom_hint">分钟数</string>
     <string name="reminder_snooze_custom_invalid">请输入 1–%1$d 分钟</string>
     <string name="reminder_loading_task">正在读取任务…</string>
-    <string name="reminder_fullscreen_hint">左滑推迟 10 分钟，右滑关闭；也可以点按查看任务。</string>
     <string name="reminder_snooze_action">推迟</string>
     <string name="reminder_open_task">查看任务</string>
     <string name="reminder_dismiss">关闭提醒</string>
     <string name="reminder_swipe_hint">左滑推迟 · 右滑关闭</string>
+    <string name="reminder_time_picker_title">提醒时间</string>
+    <string name="reminder_time_input_hint">24 小时制，例如 19:30</string>
     <string name="day_counter_settings_title">今日显示与小组件</string>
     <string name="title_edit_hint">编辑今日标题</string>
     <string name="widget_background_opacity">小组件背景不透明度：%1$d%%</string>

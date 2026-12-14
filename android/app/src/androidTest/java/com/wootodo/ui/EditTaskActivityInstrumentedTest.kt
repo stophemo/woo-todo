@@ -30,6 +30,7 @@ import androidx.test.espresso.action.ViewActions.pressImeActionButton
 import androidx.test.espresso.action.ViewActions.replaceText
 import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.matcher.RootMatchers.isDialog
 import androidx.test.espresso.matcher.ViewMatchers.Visibility
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
@@ -256,10 +257,31 @@ class EditTaskActivityInstrumentedTest {
                 assertEquals("18:00", activity.findViewById<Button>(R.id.reminder_time_button).text.toString())
             }
             onView(withId(R.id.reminder_time_button)).perform(scrollTo(), click())
-            onView(withText(android.R.string.cancel)).perform(click())
+            onView(withId(R.id.time_hour_input)).perform(replaceText("19"))
+            onView(withId(R.id.time_minute_input)).perform(replaceText("30"))
+            closeSoftKeyboard()
+            onView(withText(app.getString(R.string.confirm)))
+                .inRoot(isDialog())
+                .perform(click())
+            scenario.onActivity { activity ->
+                assertEquals("19:30", activity.findViewById<Button>(R.id.reminder_time_button).text.toString())
+            }
+            onView(withId(R.id.reminder_time_button)).perform(scrollTo(), click())
+            onView(withId(R.id.time_hour_input)).perform(replaceText("24"))
+            onView(withId(R.id.time_minute_input)).perform(replaceText("00"))
+            closeSoftKeyboard()
+            onView(withText(app.getString(R.string.confirm)))
+                .inRoot(isDialog())
+                .perform(click())
+            onView(withId(R.id.time_input_hint))
+                .inRoot(isDialog())
+                .check(matches(withText(app.getString(R.string.editor_reminder_time_invalid))))
+            onView(withText(app.getString(R.string.cancel)))
+                .inRoot(isDialog())
+                .perform(click())
             save()
             val task = awaitTask(title)
-            assertEquals(LocalTime.of(18, 0), task.reminderTime)
+            assertEquals(LocalTime.of(19, 30), task.reminderTime)
             assertNull(task.reminderDate)
             assertEquals("both", task.reminderMode)
         } finally {

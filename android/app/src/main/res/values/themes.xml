@@ -24,13 +24,76 @@
     </style>
 
     <style name="Theme.WooTodo.FullScreenReminder" parent="Theme.WooTodo">
-        <item name="android:windowBackground">@color/ink</item>
-        <item name="android:statusBarColor">@color/ink</item>
-        <item name="android:navigationBarColor">@color/ink</item>
+        <item name="android:windowBackground">@drawable/bg_reminder_screen</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowShowWallpaper">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="alertDialogTheme">@style/Theme.WooTodo.FullScreenReminder.Dialog</item>
+    </style>
+
+    <style name="Theme.WooTodo.FullScreenReminder.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorPrimary">@color/purple_light</item>
+        <item name="colorOnPrimary">@color/ink</item>
+        <item name="colorSurface">@color/ink_soft</item>
+        <item name="colorOnSurface">@color/header_text</item>
+        <item name="colorOnSurfaceVariant">@color/header_muted</item>
+        <item name="colorSurfaceContainerHigh">@color/ink_soft</item>
+        <item name="android:colorBackground">@color/ink_soft</item>
+        <item name="android:textColorPrimary">@color/header_text</item>
+        <item name="android:textColorSecondary">@color/header_muted</item>
+    </style>
+
+    <style name="WooTodo.ReminderPrimaryButton" parent="Widget.Material3.Button">
+        <item name="android:layout_height">56dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:maxWidth">10000dp</item>
+        <item name="android:textColor">@color/ink</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="backgroundTint">@color/purple_light</item>
+        <item name="cornerRadius">28dp</item>
+        <item name="icon">@drawable/ic_arrow_forward</item>
+        <item name="iconGravity">textEnd</item>
+        <item name="iconPadding">8dp</item>
+        <item name="iconTint">@color/ink</item>
+    </style>
+
+    <style name="WooTodo.ReminderSecondaryButton" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:layout_height">52dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:maxWidth">10000dp</item>
+        <item name="android:textColor">@color/header_text</item>
+        <item name="android:textSize">15sp</item>
+        <item name="backgroundTint">@android:color/transparent</item>
+        <item name="cornerRadius">26dp</item>
+        <item name="strokeColor">#40FFFFFF</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="rippleColor">#33FFFFFF</item>
+    </style>
+
+    <style name="WooTodo.ReminderGhostButton" parent="Widget.Material3.Button.TextButton">
+        <item name="android:layout_height">52dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:maxWidth">10000dp</item>
+        <item name="android:textColor">@color/header_muted</item>
+        <item name="android:textSize">15sp</item>
+        <item name="cornerRadius">26dp</item>
+        <item name="rippleColor">#33FFFFFF</item>
+    </style>
+
+    <style name="Theme.WooTodo.TimeDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="colorSurface">@color/paper</item>
+        <item name="colorOnSurface">@color/task_text</item>
+        <item name="colorSurfaceContainerHigh">@color/paper</item>
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorOnPrimary">@color/on_primary</item>
     </style>
 
     <style name="WooTodo.TimePicker" parent="">

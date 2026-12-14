@@ -35,8 +35,8 @@ android {
         applicationId = "com.wootodo"
         minSdk = 33
         targetSdk = 36
-        versionCode = 74
-        versionName = "0.2.38"
+        versionCode = 75
+        versionName = "0.2.39"
 
         testInstrumentationRunner = "com.wootodo.WooTodoTestRunner"
     }

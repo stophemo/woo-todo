@@ -897,7 +897,7 @@ class ReminderInstrumentedTest {
                 )
 
                 val dismiss = activity.findViewById<Button>(R.id.reminder_dismiss)
-                scroll.scrollTo(0, dismiss.top)
+                scroll.scrollTo(0, scroll.getChildAt(0).height)
                 val visible = Rect()
                 assertTrue(
                     "滚到底后关闭按钮应可见可点",

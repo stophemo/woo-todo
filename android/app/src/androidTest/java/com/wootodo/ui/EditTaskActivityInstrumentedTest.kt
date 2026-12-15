@@ -171,7 +171,7 @@ class EditTaskActivityInstrumentedTest {
                 .check(matches(withEffectiveVisibility(Visibility.GONE)))
             onView(withId(R.id.schedule_summary))
                 .perform(scrollTo())
-                .check(matches(withText("中国大陆工作日")))
+                .check(matches(withText("工作日")))
             save()
             val task = awaitTask(title)
             assertEquals("CN_WORKDAY", task.repeatRule)

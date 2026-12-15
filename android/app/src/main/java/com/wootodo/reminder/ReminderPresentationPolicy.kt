@@ -27,9 +27,9 @@ enum class ReminderMode(
 /**
  * 一个提醒会话的通知呈现方式。
  *
- * 全屏可用时使用无声音/无振动的 channel，由 [FullScreenReminderActivity] 在
- * 界面存续期间播放并受系统铃声模式、勿扰和通知权限约束；全屏不可用时改用
- * 带对应声音/振动的普通高优先级通知，操作按钮保持一致。
+ * 全屏可用时使用无声音/无振动的 channel，由 [FullScreenReminderActivity] 以
+ * 闹钟方式播放（闹钟音频流循环响铃 + 闹钟式振动），直到用户推迟、关闭或打开任务；
+ * 全屏不可用时改用带对应声音/振动的普通高优先级通知，操作按钮保持一致。
  */
 internal data class ReminderNotificationPlan(
     val mode: ReminderMode?,
@@ -41,17 +41,11 @@ internal data class ReminderNotificationPlan(
     val legacyAlarm: Boolean,
 )
 
-/** 当前系统是否允许 Activity 自行播放提醒；不越过静音/勿扰和通知开关。 */
+/** 全屏提醒按闹钟方式播放，只由提醒方式决定是否响铃和振动。 */
 internal data class ReminderAlertPlayback(
     val sound: Boolean,
     val vibration: Boolean,
 )
-
-internal enum class ReminderRingerMode {
-    NORMAL,
-    VIBRATE,
-    SILENT,
-}
 
 internal object ReminderPresentationPolicy {
     const val CHANNEL_LEGACY = "task_reminder"
@@ -65,7 +59,9 @@ internal object ReminderPresentationPolicy {
 
     /** 与 TaskReminderPolicy 的迟到窗口一致；唤醒界面/通知不能无限重放。 */
     const val SESSION_LATE_GRACE_MILLIS = 12L * 60 * 60 * 1000
-    const val MAX_ALERT_MILLIS = 30_000L
+
+    /** 闹钟式振动节奏：长振—短停—长振—较长停顿，循环直到用户处理。 */
+    val ALARM_VIBRATION_TIMINGS = longArrayOf(0, 900, 350, 900, 1100)
 
     private const val NOTIFICATION_TAG_PREFIX = "task_reminder:"
 
@@ -134,21 +130,13 @@ internal object ReminderPresentationPolicy {
     }
 
     /**
-     * 只有系统仍允许通知、未处于勿扰、铃声不是静音时才播放；振动在“仅振动”
-     * 铃声模式下仍可播放。任何情况下都不使用绕过勿扰的音频属性。
+     * 闹钟式提醒：响铃与振动由提醒方式决定，使用闹钟音频属性循环播放。
+     * 系统静音、勿扰和通知开关不再让闹钟静默；是否出声由系统闹钟音量与
+     * 系统勿扰中的闹钟策略决定。
      */
-    fun alertPlayback(
-        mode: ReminderMode?,
-        notificationsEnabled: Boolean,
-        ringerMode: ReminderRingerMode,
-        dndActive: Boolean,
-    ): ReminderAlertPlayback {
-        if (mode == null || !notificationsEnabled || dndActive) {
-            return ReminderAlertPlayback(sound = false, vibration = false)
-        }
-        return ReminderAlertPlayback(
-            sound = mode.hasSound && ringerMode == ReminderRingerMode.NORMAL,
-            vibration = mode.hasVibration && ringerMode != ReminderRingerMode.SILENT,
+    fun alertPlayback(mode: ReminderMode?): ReminderAlertPlayback =
+        ReminderAlertPlayback(
+            sound = mode?.hasSound == true,
+            vibration = mode?.hasVibration == true,
         )
-    }
 }

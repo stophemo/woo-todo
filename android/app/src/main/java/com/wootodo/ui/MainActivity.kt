@@ -12,9 +12,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
-import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.TimePicker
 import android.widget.Toast
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +20,6 @@ import androidx.activity.viewModels
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
-import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
@@ -41,9 +38,6 @@ import com.wootodo.display.DayCounterSettings
 import com.wootodo.domain.Task
 import com.wootodo.domain.TaskDateRules
 import com.wootodo.domain.TaskStatus
-import com.wootodo.reminder.ReminderPreferences
-import com.wootodo.reminder.ReminderScheduler
-import com.wootodo.reminder.ReminderSettings
 import com.wootodo.update.AppUpdateCheckResult
 import com.wootodo.update.AppUpdateEvent
 import com.wootodo.update.AppUpdatePolicy
@@ -153,8 +147,8 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.insights_button).setOnClickListener {
             startActivity(Intent(this, InsightsActivity::class.java))
         }
-        findViewById<View>(R.id.reminder_settings_button).setOnClickListener { anchor ->
-            showMoreMenu(anchor)
+        findViewById<View>(R.id.reminder_settings_button).setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -182,6 +176,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             checkForAppUpdate(manual = false, force = true)
         }
+        handleUpdateCheckIntent(intent)
         requestNotificationPermissionIfNeeded()
         renderDayCounter()
         availableUpdateRelease?.let { maybeShowUpdatePrompt(it, manual = false) }
@@ -193,6 +188,18 @@ class MainActivity : AppCompatActivity() {
         viewModel.refresh()
         renderDayCounter()
         (application as WooTodoApplication).settleRecurringTasksAsync()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateCheckIntent(intent)
+    }
+
+    private fun handleUpdateCheckIntent(intent: Intent) {
+        if (!intent.getBooleanExtra(EXTRA_CHECK_UPDATE, false)) return
+        intent.removeExtra(EXTRA_CHECK_UPDATE)
+        checkForAppUpdate(manual = true)
     }
 
     override fun onStart() {
@@ -483,110 +490,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showReminderSettings() {
-        val settings = ReminderPreferences.load(this)
-        val padding = (20 * resources.displayMetrics.density).toInt()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padding, 0, padding, 0)
-        }
-        val enabledSwitch = SwitchCompat(this).apply {
-            text = getString(R.string.reminder_enabled)
-            isChecked = settings.enabled
-        }
-        val timePicker = TimePicker(this).apply {
-            setIs24HourView(true)
-            hour = settings.hour
-            minute = settings.minute
-            isEnabled = settings.enabled
-        }
-        enabledSwitch.setOnCheckedChangeListener { _, enabled ->
-            timePicker.isEnabled = enabled
-        }
-        container.addView(enabledSwitch)
-        container.addView(timePicker)
-        container.addView(
-            TextView(this).apply {
-                setText(R.string.reminder_settings_message)
-                setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
-                setPadding(0, padding / 2, 0, 0)
-                setTextColor(
-                    androidx.core.content.ContextCompat.getColor(context, R.color.muted),
-                )
-            },
-        )
-
-        AlertDialog.Builder(this)
-            .setTitle(R.string.reminder_settings_title)
-            .setView(container)
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.confirm) { _, _ ->
-                ReminderPreferences.save(
-                    this,
-                    ReminderSettings(
-                        enabled = enabledSwitch.isChecked,
-                        hour = timePicker.hour,
-                        minute = timePicker.minute,
-                    ),
-                )
-                ReminderScheduler.schedule(this)
-            }
-            .show()
-    }
-
-    private fun showMoreMenu(anchor: View) {
-        PopupMenu(this, anchor).apply {
-            var order = 0
-            val release = appUpdateViewModel.availableRelease.value ?: availableUpdateRelease
-            release?.let {
-                menu.add(
-                    0,
-                    MENU_AVAILABLE_UPDATE,
-                    order++,
-                    getString(R.string.update_available_menu, it.versionLabel),
-                )
-            }
-            menu.add(0, MENU_DAY_COUNTER, order++, R.string.day_counter_settings_title)
-            menu.add(0, MENU_CATEGORIES, order++, R.string.category_manage)
-            menu.add(0, MENU_TRASH, order++, R.string.trash_menu)
-            menu.add(0, MENU_REMINDER, order++, R.string.reminder_settings_title)
-            menu.add(0, MENU_CROSS_DEVICE, order++, R.string.cross_device_settings)
-            menu.add(0, MENU_CHECK_UPDATE, order++, R.string.check_for_updates)
-            setOnMenuItemClickListener { item ->
-                when (item.itemId) {
-                    MENU_AVAILABLE_UPDATE -> {
-                        release?.let(::beginUpdate)
-                    }
-                    MENU_DAY_COUNTER -> showDayCounterSettings()
-                    MENU_CATEGORIES -> manageCategories()
-                    MENU_TRASH -> showTrashDialog()
-                    MENU_REMINDER -> showReminderSettings()
-                    MENU_CROSS_DEVICE -> openCrossDeviceSettings()
-                    MENU_CHECK_UPDATE -> checkForAppUpdate(manual = true)
-                    else -> return@setOnMenuItemClickListener false
-                }
-                true
-            }
-            show()
-        }
-    }
-
-    private fun manageCategories() {
-        val app = application as WooTodoApplication
-        CategoryManagerDialog.show(this, app.taskRepository) {
-            app.notifyLocalMutation()
-            TodayWidgetUpdater.updateAllAsync(applicationContext)
-        }
-    }
-
-    private fun showTrashDialog() {
-        val app = application as WooTodoApplication
-        TrashDialog.show(this, app.taskRepository) {
-            app.notifyLocalMutation()
-            TodayWidgetUpdater.updateAllAsync(applicationContext)
-        }
-    }
-
     private fun showDayCounterSettings() {
         TodayDisplaySettingsDialog.show(
             activity = this,
@@ -796,13 +699,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val MENU_REMINDER = 1
-        private const val MENU_DAY_COUNTER = 2
-        private const val MENU_CROSS_DEVICE = 3
-        private const val MENU_CHECK_UPDATE = 6
-        private const val MENU_AVAILABLE_UPDATE = 7
-        private const val MENU_CATEGORIES = 8
-        private const val MENU_TRASH = 9
+        const val EXTRA_CHECK_UPDATE = "open_update_check"
         private const val NOTIFICATION_PERMISSION_STATE = "notification_permission_state"
         private const val KEY_NOTIFICATION_PERMISSION_REQUESTED = "requested"
     }

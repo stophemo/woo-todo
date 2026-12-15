@@ -1,7 +1,7 @@
 import Testing
 @testable import WooTodoCore
 
-@Suite("中国大陆工作日日历")
+@Suite("工作日日历")
 struct CnWorkCalendarTests {
     @Test("周末调休上班日按工作日处理")
     func explicitMakeupWorkdaysOverrideWeekends() {

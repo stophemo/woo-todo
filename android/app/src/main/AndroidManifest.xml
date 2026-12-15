@@ -41,6 +41,10 @@
             android:turnScreenOn="true" />
 
         <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.InsightsActivity"
             android:exported="false" />
 

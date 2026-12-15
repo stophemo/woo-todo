@@ -235,6 +235,24 @@
     <string name="reminder_dismiss">关闭提醒</string>
     <string name="reminder_swipe_hint">左滑推迟 · 右滑关闭</string>
     <string name="reminder_time_picker_title">提醒时间</string>
+    <string name="reminder_ringtone_title">提醒铃声</string>
+    <string name="reminder_ringtone_label">铃声</string>
+    <string name="reminder_ringtone_default">系统默认闹钟铃声</string>
+    <string name="reminder_style_title">全屏提醒样式</string>
+    <string name="reminder_style_purple">紫夜光晕</string>
+    <string name="reminder_style_purple_desc">紫色渐变与柔光，经典默认样式</string>
+    <string name="reminder_style_sunset">暖阳余晖</string>
+    <string name="reminder_style_sunset_desc">暖橙渐变，温暖柔和不刺眼</string>
+    <string name="reminder_style_mint">静谧森林</string>
+    <string name="reminder_style_mint_desc">墨绿渐变，安静清爽</string>
+    <string name="reminder_style_mono">极简墨黑</string>
+    <string name="reminder_style_mono_desc">纯黑高对比，干净利落</string>
+    <string name="settings_title">设置</string>
+    <string name="settings_section_reminder">提醒</string>
+    <string name="settings_section_tasks">任务</string>
+    <string name="settings_section_sync">同步</string>
+    <string name="settings_section_about">关于</string>
+    <string name="settings_version_summary">当前版本 %1$s</string>
     <string name="reminder_time_input_hint">24 小时制，例如 19:30</string>
     <string name="day_counter_settings_title">今日显示与小组件</string>
     <string name="title_edit_hint">编辑今日标题</string>
@@ -498,8 +516,8 @@ WebDAV 没有服务端设备管理；要阻止旧设备继续同步，请修改 
 
     <string name="editor_schedule">安排</string>
     <string name="editor_once">单次</string>
-    <string name="editor_workday">大陆工作日</string>
-    <string name="editor_workday_summary">中国大陆工作日</string>
+    <string name="editor_workday">工作日</string>
+    <string name="editor_workday_summary">工作日</string>
     <string name="editor_weekly_summary">每周%1$s</string>
     <string name="editor_monthly_summary">每月%1$s</string>
     <string name="editor_yearly_summary">每年%1$s</string>

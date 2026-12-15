@@ -111,51 +111,29 @@ class ReminderPresentationPolicyTest {
     }
 
     @Test
-    fun `界面播放遵守铃声模式勿扰和通知开关`() {
-        val normal = ReminderPresentationPolicy.alertPlayback(
-            mode = ReminderMode.BOTH,
-            notificationsEnabled = true,
-            ringerMode = ReminderRingerMode.NORMAL,
-            dndActive = false,
-        )
-        assertTrue(normal.sound)
-        assertTrue(normal.vibration)
-
-        val vibrate = ReminderPresentationPolicy.alertPlayback(
-            mode = ReminderMode.BOTH,
-            notificationsEnabled = true,
-            ringerMode = ReminderRingerMode.VIBRATE,
-            dndActive = false,
-        )
-        assertFalse(vibrate.sound)
-        assertTrue(vibrate.vibration)
-
-        val silent = ReminderPresentationPolicy.alertPlayback(
-            mode = ReminderMode.BOTH,
-            notificationsEnabled = true,
-            ringerMode = ReminderRingerMode.SILENT,
-            dndActive = false,
-        )
+    fun `全屏提醒按提醒方式播放闹钟铃声和振动`() {
+        val silent = ReminderPresentationPolicy.alertPlayback(ReminderMode.SILENT)
         assertFalse(silent.sound)
         assertFalse(silent.vibration)
 
-        val dnd = ReminderPresentationPolicy.alertPlayback(
-            mode = ReminderMode.BOTH,
-            notificationsEnabled = true,
-            ringerMode = ReminderRingerMode.NORMAL,
-            dndActive = true,
-        )
-        assertFalse(dnd.sound)
-        assertFalse(dnd.vibration)
+        val sound = ReminderPresentationPolicy.alertPlayback(ReminderMode.SOUND)
+        assertTrue(sound.sound)
+        assertFalse(sound.vibration)
 
-        val disabled = ReminderPresentationPolicy.alertPlayback(
-            mode = ReminderMode.BOTH,
-            notificationsEnabled = false,
-            ringerMode = ReminderRingerMode.NORMAL,
-            dndActive = false,
-        )
-        assertFalse(disabled.sound)
-        assertFalse(disabled.vibration)
+        val vibrate = ReminderPresentationPolicy.alertPlayback(ReminderMode.VIBRATE)
+        assertFalse(vibrate.sound)
+        assertTrue(vibrate.vibration)
+
+        val both = ReminderPresentationPolicy.alertPlayback(ReminderMode.BOTH)
+        assertTrue(both.sound)
+        assertTrue(both.vibration)
+
+        val none = ReminderPresentationPolicy.alertPlayback(null)
+        assertFalse(none.sound)
+        assertFalse(none.vibration)
+
+        assertTrue(ReminderPresentationPolicy.ALARM_VIBRATION_TIMINGS.isNotEmpty())
+        assertEquals(0L, ReminderPresentationPolicy.ALARM_VIBRATION_TIMINGS[0])
     }
 
     private fun task(reminderMode: String?): Task = Task(

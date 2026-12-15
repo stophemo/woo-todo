@@ -1,20 +1,31 @@
 package com.wootodo.reminder
 
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
+import android.widget.TextClock
 import android.widget.TextView
 import androidx.activity.addCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.wootodo.R
 import com.wootodo.data.TaskRepositoryProvider
@@ -41,6 +52,13 @@ class FullScreenReminderActivity : AppCompatActivity() {
     private var snoozeOnly = false
     private var touchDownX = 0f
     private var touchDownY = 0f
+    private lateinit var reminderRoot: View
+    private lateinit var swipeDismissAction: View
+    private lateinit var swipeSnoozeAction: View
+    private var swipeDragging = false
+    private var swipeLocked = false
+    private var swipeThreshold = 0f
+    private var swipeEdgeOffset = 0f
     private var loadJob: Job? = null
     private var loadGeneration = 0
     private var pendingAlertMode: ReminderMode? = null
@@ -58,6 +76,7 @@ class FullScreenReminderActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_full_screen_reminder)
+        applyVisualStyle()
         showOverLockScreen()
         alertPlayer = ReminderAlertFactory.create(this)
         titleView = findViewById(R.id.reminder_task_title)
@@ -127,9 +146,47 @@ class FullScreenReminderActivity : AppCompatActivity() {
     override fun onDestroy() {
         TaskReminderSessionStore.removeListener(sessionListener)
         dismissActiveDialog()
+        cancelSwipeAnimation()
         alertPlayer.stop()
         window.decorView.removeCallbacks(clearScreenOn)
         super.onDestroy()
+    }
+
+    private fun applyVisualStyle() {
+        val style = ReminderStylePreferences.load(this)
+        window.setBackgroundDrawableResource(style.backgroundRes)
+        findViewById<View>(R.id.reminder_screen).setBackgroundResource(style.backgroundRes)
+        val density = resources.displayMetrics.density
+        val accent = style.accentColor
+        findViewById<View>(R.id.reminder_badge).background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 100f * density
+            setColor(
+                Color.argb(31, Color.red(accent), Color.green(accent), Color.blue(accent)),
+            )
+            setStroke(
+                (1f * density).toInt(),
+                Color.argb(64, Color.red(accent), Color.green(accent), Color.blue(accent)),
+            )
+        }
+        findViewById<TextView>(R.id.reminder_badge_text).setTextColor(accent)
+        findViewById<View>(R.id.reminder_badge_dot).background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(accent)
+        }
+        findViewById<TextClock>(R.id.reminder_clock).apply {
+            typeface = Typeface.create(style.clockFontFamily, Typeface.NORMAL)
+            setTextColor(style.clockColor)
+        }
+        findViewById<MaterialButton>(R.id.reminder_open).apply {
+            backgroundTintList = ColorStateList.valueOf(accent)
+            setTextColor(style.onAccentColor)
+            iconTint = ColorStateList.valueOf(style.onAccentColor)
+        }
+        findViewById<ImageView>(R.id.swipe_dismiss_icon).imageTintList =
+            ColorStateList.valueOf(style.dismissColor)
+        findViewById<ImageView>(R.id.swipe_snooze_icon).imageTintList =
+            ColorStateList.valueOf(accent)
     }
 
     private fun showOverLockScreen() {
@@ -297,27 +354,53 @@ class FullScreenReminderActivity : AppCompatActivity() {
     }
 
     private fun setupGesture() {
-        val root = findViewById<View>(R.id.reminder_root)
-        val minimumDistance = 72 * resources.displayMetrics.density
-        root.setOnTouchListener { _, event ->
+        reminderRoot = findViewById(R.id.reminder_root)
+        swipeDismissAction = findViewById(R.id.swipe_action_dismiss)
+        swipeSnoozeAction = findViewById(R.id.swipe_action_snooze)
+        swipeThreshold = SWIPE_THRESHOLD_DP * resources.displayMetrics.density
+        swipeEdgeOffset = 16 * resources.displayMetrics.density
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        resetSwipeVisuals(immediate = true)
+        reminderRoot.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    touchDownX = event.x
-                    touchDownY = event.y
+                    if (swipeLocked) return@setOnTouchListener true
+                    touchDownX = event.rawX
+                    touchDownY = event.rawY
+                    swipeDragging = false
                     false
                 }
 
+                MotionEvent.ACTION_MOVE -> {
+                    if (swipeLocked) return@setOnTouchListener true
+                    val dx = event.rawX - touchDownX
+                    val dy = event.rawY - touchDownY
+                    // 竖向拖动交给 ScrollView；只有明显以横向为主的手势才进入滑动状态。
+                    if (!swipeDragging &&
+                        abs(dx) >= touchSlop &&
+                        abs(dx) > abs(dy) * 1.5f
+                    ) {
+                        swipeDragging = true
+                    }
+                    if (swipeDragging) {
+                        updateSwipeVisuals(dx)
+                        true
+                    } else {
+                        false
+                    }
+                }
+
                 MotionEvent.ACTION_UP -> {
-                    val dx = event.x - touchDownX
-                    val dy = event.y - touchDownY
-                    // 竖向拖动交给 ScrollView；只有明显以横向为主的手势才触发
-                    // 左滑推迟/右滑关闭，避免小屏滚动时误触。
-                    if (abs(dx) >= minimumDistance && abs(dx) > abs(dy) * 1.5f) {
-                        if (dx < 0) {
-                            snoozeReminder(ReminderPresentationPolicy.DEFAULT_SNOOZE_MINUTES)
-                        } else {
-                            dismissReminder()
-                        }
+                    if (swipeLocked) return@setOnTouchListener true
+                    val dx = event.rawX - touchDownX
+                    val dy = event.rawY - touchDownY
+                    val wasDragging = swipeDragging
+                    swipeDragging = false
+                    if (abs(dx) >= swipeThreshold && abs(dx) > abs(dy) * 1.5f) {
+                        completeSwipe(dx)
+                        true
+                    } else if (wasDragging) {
+                        resetSwipeVisuals()
                         true
                     } else {
                         false
@@ -325,15 +408,114 @@ class FullScreenReminderActivity : AppCompatActivity() {
                 }
 
                 MotionEvent.ACTION_CANCEL -> {
-                    touchDownX = event.x
-                    touchDownY = event.y
+                    if (swipeDragging) resetSwipeVisuals()
+                    swipeDragging = false
                     false
                 }
 
                 else -> false
             }
         }
-        root.setOnClickListener { session?.let { openTask(it) } }
+        reminderRoot.setOnClickListener { session?.let { openTask(it) } }
+    }
+
+    private fun updateSwipeVisuals(dx: Float) {
+        val progress = (abs(dx) / swipeThreshold).coerceIn(0f, 1f)
+        reminderRoot.translationX = dx * SWIPE_FOLLOW_FACTOR
+        val dismiss = dx > 0f
+        swipeDismissAction.alpha = if (dismiss) progress else 0f
+        swipeSnoozeAction.alpha = if (dismiss) 0f else progress
+        val offset = (1f - progress) * swipeEdgeOffset
+        swipeDismissAction.translationX = -offset
+        swipeSnoozeAction.translationX = offset
+        val scale = 0.86f + 0.14f * progress
+        swipeDismissAction.scaleX = scale
+        swipeDismissAction.scaleY = scale
+        swipeSnoozeAction.scaleX = scale
+        swipeSnoozeAction.scaleY = scale
+    }
+
+    private fun resetSwipeVisuals(immediate: Boolean = false) {
+        if (::reminderRoot.isInitialized) reminderRoot.animate().cancel()
+        if (::swipeDismissAction.isInitialized) swipeDismissAction.animate().cancel()
+        if (::swipeSnoozeAction.isInitialized) swipeSnoozeAction.animate().cancel()
+        if (immediate) {
+            reminderRoot.translationX = 0f
+            reminderRoot.alpha = 1f
+            swipeDismissAction.alpha = 0f
+            swipeSnoozeAction.alpha = 0f
+            swipeDismissAction.translationX = -swipeEdgeOffset
+            swipeSnoozeAction.translationX = swipeEdgeOffset
+            swipeDismissAction.scaleX = 1f
+            swipeDismissAction.scaleY = 1f
+            swipeSnoozeAction.scaleX = 1f
+            swipeSnoozeAction.scaleY = 1f
+            return
+        }
+        reminderRoot.animate()
+            .translationX(0f)
+            .alpha(1f)
+            .setDuration(SWIPE_RESET_DURATION_MILLIS)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+        swipeDismissAction.animate()
+            .alpha(0f)
+            .translationX(-swipeEdgeOffset)
+            .setDuration(SWIPE_RESET_DURATION_MILLIS)
+            .start()
+        swipeSnoozeAction.animate()
+            .alpha(0f)
+            .translationX(swipeEdgeOffset)
+            .setDuration(SWIPE_RESET_DURATION_MILLIS)
+            .start()
+    }
+
+    private fun completeSwipe(dx: Float) {
+        swipeLocked = true
+        val snooze = dx < 0f
+        val distance = maxOf(
+            reminderRoot.width.toFloat(),
+            resources.displayMetrics.widthPixels.toFloat(),
+        ) * 1.1f
+        val direction = if (snooze) -1f else 1f
+        val active = if (snooze) swipeSnoozeAction else swipeDismissAction
+        active.alpha = 1f
+        active.translationX = 0f
+        reminderRoot.animate()
+            .translationX(direction * distance)
+            .alpha(0f)
+            .setDuration(SWIPE_OUT_DURATION_MILLIS)
+            .setInterpolator(AccelerateInterpolator())
+            .withEndAction {
+                swipeLocked = false
+                if (actionInProgress || isFinishing || isDestroyed) return@withEndAction
+                if (snooze) {
+                    snoozeReminder(ReminderPresentationPolicy.DEFAULT_SNOOZE_MINUTES)
+                } else {
+                    dismissReminder()
+                }
+            }
+            .start()
+    }
+
+    private fun cancelSwipeAnimation() {
+        swipeLocked = false
+        swipeDragging = false
+        if (::reminderRoot.isInitialized) {
+            reminderRoot.animate().cancel()
+            reminderRoot.translationX = 0f
+            reminderRoot.alpha = 1f
+        }
+        if (::swipeDismissAction.isInitialized) {
+            swipeDismissAction.animate().cancel()
+            swipeDismissAction.alpha = 0f
+            swipeDismissAction.translationX = -swipeEdgeOffset
+        }
+        if (::swipeSnoozeAction.isInitialized) {
+            swipeSnoozeAction.animate().cancel()
+            swipeSnoozeAction.alpha = 0f
+            swipeSnoozeAction.translationX = swipeEdgeOffset
+        }
     }
 
     private fun setupButtons() {
@@ -490,6 +672,7 @@ class FullScreenReminderActivity : AppCompatActivity() {
         pendingAlertMode = null
         alertConsumed = true
         dismissActiveDialog()
+        cancelSwipeAnimation()
         alertPlayer.stop()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         finish()
@@ -501,5 +684,9 @@ class FullScreenReminderActivity : AppCompatActivity() {
         const val EXTRA_SNOOZE_ONLY = "task_reminder_fullscreen_snooze_only"
         private const val KEY_TOKEN = "task_reminder_fullscreen_saved_token"
         private const val SCREEN_ON_TIMEOUT_MILLIS = 5 * 60 * 1000L
+        private const val SWIPE_THRESHOLD_DP = 72f
+        private const val SWIPE_FOLLOW_FACTOR = 0.55f
+        private const val SWIPE_OUT_DURATION_MILLIS = 180L
+        private const val SWIPE_RESET_DURATION_MILLIS = 140L
     }
 }

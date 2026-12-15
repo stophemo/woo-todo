@@ -158,11 +158,11 @@ final class QuickAddModel: ObservableObject {
     @Published var isSchedulingExpanded = false {
         didSet { onLayoutChange?() }
     }
-    @Published var startDate = Calendar.current.startOfDay(for: Date())
+    @Published var startDate = TodoTask.protocolCalendar.startOfDay(for: Date())
     @Published var endDateEnabled = false {
         didSet { onLayoutChange?() }
     }
-    @Published var endDate = Calendar.current.startOfDay(for: Date())
+    @Published var endDate = TodoTask.protocolCalendar.startOfDay(for: Date())
     @Published var repeatEnabled = false {
         didSet { onLayoutChange?() }
     }
@@ -175,7 +175,7 @@ final class QuickAddModel: ObservableObject {
             onLayoutChange?()
         }
     }
-    @Published var reminderDate = Calendar.current.startOfDay(for: Date())
+    @Published var reminderDate = TodoTask.protocolCalendar.startOfDay(for: Date())
     @Published var reminderClock = QuickAddModel.defaultReminderClock
     @Published var alarmEnabled = false {
         didSet { onLayoutChange?() }
@@ -211,7 +211,7 @@ final class QuickAddModel: ObservableObject {
         repeatEnabled = false
         repeatWeekly = false
         alarmEnabled = false
-        let today = Calendar.current.startOfDay(for: Date())
+        let today = TodoTask.protocolCalendar.startOfDay(for: Date())
         startDate = today
         endDate = today
         reminderDate = today
@@ -228,8 +228,8 @@ final class QuickAddModel: ObservableObject {
             requestFocus()
             return
         }
-        let start = Calendar.current.startOfDay(for: startDate)
-        let end = endDateEnabled ? Calendar.current.startOfDay(for: endDate) : nil
+        let start = TodoTask.protocolCalendar.startOfDay(for: startDate)
+        let end = endDateEnabled ? TodoTask.protocolCalendar.startOfDay(for: endDate) : nil
         if let end, start > end {
             errorMessage = "任务日期不能晚于截止日期"
             return
@@ -290,7 +290,7 @@ final class QuickAddModel: ObservableObject {
         }
         return (
             try? TaskReminderTime(hour: hour, minute: minute),
-            Calendar.current.startOfDay(for: reminderDate)
+            TodoTask.protocolCalendar.startOfDay(for: reminderDate)
         )
     }
 

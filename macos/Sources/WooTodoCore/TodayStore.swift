@@ -102,7 +102,7 @@ public final class TodayStore: ObservableObject {
             let task = try TodoTask(
                 title: title,
                 categoryID: resolvedCategory(categoryID),
-                startDate: startDate ?? Calendar.current.startOfDay(for: date),
+                startDate: startDate ?? TodoTask.protocolCalendar.startOfDay(for: date),
                 endDate: endDate,
                 sortIndex: nextSortIndex(),
                 createdAt: date,

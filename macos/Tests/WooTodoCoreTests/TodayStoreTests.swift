@@ -26,6 +26,20 @@ struct TodayStoreTests {
         #expect(changeCount == 1)
     }
 
+    @Test("默认日期按时区协议取上海当天而非本机时区")
+    func quickAddDefaultsToProtocolDayAcrossTimeZones() throws {
+        // UTC 7 月 17 日 23:30 已是上海 7 月 18 日 07:30。
+        let now = date("2026-07-17T23:30:00+00:00")
+        let repository = TodayMemoryRepository()
+        let store = TodayStore(repository: repository, now: { now })
+
+        let didAdd = store.add(title: "跨时区默认日期")
+
+        let task = try #require(repository.tasks.only)
+        #expect(didAdd)
+        #expect(task.startDate == date("2026-07-18"))
+    }
+
     @Test("面板会结算每日重复任务并只回调一次")
     func settlesDailyRecurringTasks() throws {
         let now = date("2026-11-20T10:00:00+08:00")

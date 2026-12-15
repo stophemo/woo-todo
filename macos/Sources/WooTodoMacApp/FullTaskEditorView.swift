@@ -60,7 +60,7 @@ struct FullTaskEditorView: View {
         self.save = save
         let resolvedCategories = categories.isEmpty ? TaskCategory.defaults : categories
         _localCategories = State(initialValue: resolvedCategories)
-        let today = Calendar.current.startOfDay(for: Date())
+        let today = TodoTask.protocolCalendar.startOfDay(for: Date())
         switch mode {
         case .create:
             _title = State(initialValue: "")
@@ -316,9 +316,9 @@ struct FullTaskEditorView: View {
         save(FullTaskInput(
             title: normalizedTitle,
             categoryID: categoryID,
-            startDate: hasStartDate ? Calendar.current.startOfDay(for: startDate) : nil,
+            startDate: hasStartDate ? TodoTask.protocolCalendar.startOfDay(for: startDate) : nil,
             endDate: hasStartDate && endDateEnabled
-                ? Calendar.current.startOfDay(for: endDate)
+                ? TodoTask.protocolCalendar.startOfDay(for: endDate)
                 : nil,
             reminderTime: reminder.time,
             reminderDate: reminder.date,
@@ -369,7 +369,7 @@ struct FullTaskEditorView: View {
         ) else {
             return (nil, nil)
         }
-        return (time, Calendar.current.startOfDay(for: reminderDate))
+        return (time, TodoTask.protocolCalendar.startOfDay(for: reminderDate))
     }
 
     private static var defaultReminderClock: Date {

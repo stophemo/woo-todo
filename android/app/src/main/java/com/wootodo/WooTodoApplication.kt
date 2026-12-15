@@ -14,6 +14,7 @@ import com.wootodo.data.TaskRepository
 import com.wootodo.data.TaskRepositoryProvider
 import com.wootodo.display.DayCounterPreferences
 import com.wootodo.reminder.NotificationHelper
+import com.wootodo.reminder.ReminderWeatherRepository
 import com.wootodo.reminder.ReminderScheduler
 import com.wootodo.reminder.TaskReminderScheduler
 import com.wootodo.sync.AndroidWebDavCredentialsStore
@@ -570,6 +571,7 @@ class WooTodoApplication : Application(), TaskRepositoryProvider {
         SyncDiagnostics.init(this)
         NotificationHelper.createChannel(this)
         ReminderScheduler.schedule(this)
+        ReminderWeatherRepository.refreshAsync(this)
         migrateLegacyTaskDatesIfNeeded()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {

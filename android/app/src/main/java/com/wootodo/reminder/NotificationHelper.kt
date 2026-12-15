@@ -417,7 +417,7 @@ object NotificationHelper {
         }
     }
 
-    private fun canUseFullScreenIntent(context: Context): Boolean =
+    internal fun canUseFullScreenIntent(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             context.getSystemService(NotificationManager::class.java)
                 ?.canUseFullScreenIntent() == true
@@ -425,17 +425,32 @@ object NotificationHelper {
             true
         }
 
-    /**
-     * 全屏 Activity 只在锁屏或息屏时可靠启动；屏幕点亮且已解锁时系统只会
-     * 显示 heads-up，此时必须使用带声音/振动的退化 channel，避免静音丢提醒。
-     */
-    internal fun canPresentFullScreen(context: Context): Boolean {
-        if (!canUseFullScreenIntent(context)) return false
+    internal fun isLockedOrScreenOff(context: Context): Boolean {
         val power = context.getSystemService(PowerManager::class.java)
             ?: return true
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         return !power.isInteractive || keyguard?.isKeyguardLocked == true
     }
+
+    /**
+     * 锁屏或息屏时全屏 Activity 由系统全屏通知意图可靠拉起；屏幕点亮且已解锁时
+     * 需要 [canDrawOverApps] 才能直接启动 Activity，否则退化为普通高优先级通知。
+     */
+    internal fun canPresentFullScreen(context: Context): Boolean =
+        canUseFullScreenIntent(context) && isLockedOrScreenOff(context)
+
+    internal fun fullScreenReminderIntent(context: Context, token: String): Intent =
+        Intent(context, FullScreenReminderActivity::class.java).apply {
+            data = Uri.parse(
+                "wootodo://fullscreen-reminder/${Uri.encode(token)}?open_task=false&snooze_only=false",
+            )
+            putExtra(FullScreenReminderActivity.EXTRA_TOKEN, token)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
+        }
 
     private fun alarmSoundUri(): Uri =
         RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)

@@ -4,8 +4,12 @@
     android:id="@+id/reminder_screen"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_reminder_screen"
-    android:fitsSystemWindows="true">
+    android:background="@color/ink">
+
+    <com.wootodo.reminder.ReminderSceneView
+        android:id="@+id/reminder_scene"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 
     <!--
         小屏或大字体下内容可能高于可视区域；用可滚动容器承载，
@@ -88,10 +92,19 @@
                         android:textSize="76sp" />
 
                     <TextView
+                        android:id="@+id/reminder_date"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:letterSpacing="0.06"
+                        android:textColor="@color/header_muted"
+                        android:textSize="13sp" />
+
+                    <TextView
                         android:id="@+id/reminder_task_title"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="18dp"
+                        android:layout_marginTop="14dp"
                         android:gravity="center_horizontal"
                         android:lineSpacingExtra="5dp"
                         android:text="@string/reminder_loading_task"

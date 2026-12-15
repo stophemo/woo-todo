@@ -164,11 +164,26 @@
                         android:textColor="@color/muted"
                         android:textSize="18sp" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/settings_overlay_notice"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_editor_notice"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:lineSpacingExtra="2dp"
+                    android:padding="12dp"
+                    android:text="@string/reminder_overlay_permission_notice"
+                    android:textColor="@color/orange_text"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <TextView
                 style="@style/WooTodo.SettingsSectionLabel"
-                android:text="@string/reminder_style_title" />
+                android:text="@string/reminder_scene_title" />
 
             <LinearLayout
                 android:id="@+id/settings_style_options"

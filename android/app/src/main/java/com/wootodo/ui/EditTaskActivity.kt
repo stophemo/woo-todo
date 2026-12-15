@@ -62,6 +62,12 @@ import kotlinx.coroutines.withContext
  * 才升级到 v3，只改标题/标签或查看面板时按原始字段回写。
  */
 class EditTaskActivity : AppCompatActivity() {
+    private val ringtonePicker = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == RESULT_OK) renderReminderControls()
+    }
+
     private lateinit var repository: TaskRepository
     private lateinit var pageTitle: TextView
     private lateinit var settledNotice: TextView
@@ -417,7 +423,7 @@ class EditTaskActivity : AppCompatActivity() {
         }
         reminderRingtoneRow.setOnClickListener {
             if (isEditable) {
-                ReminderRingtoneDialog.show(this) { renderReminderControls() }
+                ringtonePicker.launch(Intent(this, ReminderRingtoneActivity::class.java))
             }
         }
         notificationPermissionNotice.setOnClickListener { requestNotificationPermission() }

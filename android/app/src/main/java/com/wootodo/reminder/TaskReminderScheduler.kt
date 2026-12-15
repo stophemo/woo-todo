@@ -68,6 +68,7 @@ object TaskReminderScheduler {
 
     fun scheduleAllAsync(context: Context) {
         val appContext = context.applicationContext
+        ReminderWeatherRepository.refreshAsync(appContext)
         scope.launch {
             runCatching { scheduleAll(appContext) }
         }

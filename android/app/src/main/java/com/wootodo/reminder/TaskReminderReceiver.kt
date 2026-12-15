@@ -10,6 +10,7 @@ import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class TaskReminderReceiver : BroadcastReceiver() {
@@ -40,6 +41,7 @@ class TaskReminderReceiver : BroadcastReceiver() {
                     now = Instant.now(),
                 )
             } finally {
+                ReminderWeatherRepository.refreshAsync(appContext)
                 runCatching { TaskReminderScheduler.scheduleAll(appContext) }
                 pendingResult.finish()
             }
@@ -69,7 +71,14 @@ class TaskReminderReceiver : BroadcastReceiver() {
             // 旧任务没有 reminderMode：保持直接打开编辑页/主页的旧通知行为。
             null
         }
-        val fullScreenAllowed = NotificationHelper.canPresentFullScreen(context)
+        val lockedOrScreenOff = NotificationHelper.isLockedOrScreenOff(context)
+        // 锁屏/息屏沿用系统全屏通知意图；解锁状态也优先直接拉起全屏界面，
+        // 若系统拦截后台启动，稍后自动退回带声音振动的普通通知。
+        val fullScreenAllowed = if (lockedOrScreenOff) {
+            NotificationHelper.canPresentFullScreen(context)
+        } else {
+            true
+        }
         val plan = ReminderPresentationPolicy.resolve(
             task = resolved.task,
             fullScreenAllowed = fullScreenAllowed,
@@ -88,19 +97,34 @@ class TaskReminderReceiver : BroadcastReceiver() {
                 ),
             )
         }
+        var notificationFullScreen = fullScreenAllowed
+        if (sessionToken != null && fullScreenAllowed && !lockedOrScreenOff) {
+            val launched = runCatching {
+                context.startActivity(
+                    NotificationHelper.fullScreenReminderIntent(context, sessionToken),
+                )
+                true
+            }.getOrDefault(false)
+            if (launched) {
+                delay(DIRECT_LAUNCH_VERIFY_MILLIS)
+                if (FullScreenReminderActivity.isShowing) return true
+            }
+            notificationFullScreen = false
+        }
         val shown = NotificationHelper.showTaskReminder(
             context = context,
             task = resolved.task,
             openTaskId = resolved.openTaskId,
             isAlarm = playAlarm,
             sessionToken = sessionToken,
-            fullScreenAllowed = fullScreenAllowed,
+            fullScreenAllowed = notificationFullScreen,
         )
         if (sessionToken != null && !shown) store.dismiss(sessionToken)
         return shown
     }
 
     companion object {
+        private const val DIRECT_LAUNCH_VERIFY_MILLIS = 700L
         const val EXTRA_TASK_ID = "task_reminder_task_id"
         const val EXTRA_TRIGGER_MILLIS = "task_reminder_trigger_millis"
         const val EXTRA_USE_ALARM = "task_reminder_use_alarm"

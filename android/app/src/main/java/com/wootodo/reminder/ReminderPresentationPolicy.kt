@@ -60,8 +60,8 @@ internal object ReminderPresentationPolicy {
     /** 与 TaskReminderPolicy 的迟到窗口一致；唤醒界面/通知不能无限重放。 */
     const val SESSION_LATE_GRACE_MILLIS = 12L * 60 * 60 * 1000
 
-    /** 闹钟式振动节奏：长振—短停—长振—较长停顿，循环直到用户处理。 */
-    val ALARM_VIBRATION_TIMINGS = longArrayOf(0, 900, 350, 900, 1100)
+    /** 闹钟式振动节奏：每次振 0.5 秒、间隔 2.5 秒，均匀重复直到用户处理。 */
+    val ALARM_VIBRATION_TIMINGS = longArrayOf(0, 500, 2500)
 
     private const val NOTIFICATION_TAG_PREFIX = "task_reminder:"
 

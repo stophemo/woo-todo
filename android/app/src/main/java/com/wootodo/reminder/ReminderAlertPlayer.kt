@@ -1,9 +1,6 @@
 package com.wootodo.reminder
 
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.Ringtone
-import android.media.RingtoneManager
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -27,11 +24,11 @@ internal object ReminderAlertFactory {
 
 /**
  * 全屏界面的闹钟式响铃/振动：响铃走闹钟音频流，循环播放用户选择的闹钟铃声
- * （默认跟随系统闹钟铃声）；振动使用闹钟属性按闹钟节奏持续，直到界面结束或
+ * （默认跟随系统闹钟铃声）；振动使用闹钟属性按等间隔节奏持续，直到界面结束或
  * 用户推迟、关闭、打开任务。不启动任何常驻服务。
  */
 internal class ReminderAlertPlayer(private val context: Context) : ReminderAlert {
-    private var ringtone: Ringtone? = null
+    private val tonePlayer = AlarmTonePlayer(context)
     private var vibrator: Vibrator? = null
 
     override fun start(mode: ReminderMode?) {
@@ -42,7 +39,7 @@ internal class ReminderAlertPlayer(private val context: Context) : ReminderAlert
     }
 
     override fun stop() {
-        stopSound()
+        tonePlayer.stop()
         stopVibration()
     }
 
@@ -52,19 +49,7 @@ internal class ReminderAlertPlayer(private val context: Context) : ReminderAlert
             ReminderSoundPreferences.defaultAlarmUri(),
         ).distinct()
         for (uri in candidates) {
-            val started = runCatching {
-                val tone = RingtoneManager.getRingtone(context, uri)
-                    ?: return@runCatching false
-                tone.audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                tone.isLooping = true
-                tone.play()
-                ringtone = tone
-                true
-            }.getOrDefault(false)
-            if (started) return
+            if (tonePlayer.play(uri, loop = true)) return
         }
     }
 
@@ -83,11 +68,6 @@ internal class ReminderAlertPlayer(private val context: Context) : ReminderAlert
                 VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM),
             )
         }
-    }
-
-    private fun stopSound() {
-        runCatching { ringtone?.stop() }
-        ringtone = null
     }
 
     private fun stopVibration() {

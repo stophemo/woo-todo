@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
@@ -21,7 +22,9 @@ import android.widget.TextView
 import androidx.activity.addCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -29,9 +32,13 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.wootodo.R
 import com.wootodo.data.TaskRepositoryProvider
+import com.wootodo.domain.TaskDateRules
 import com.wootodo.ui.EditTaskActivity
 import com.wootodo.ui.MainActivity
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +83,7 @@ class FullScreenReminderActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_full_screen_reminder)
+        applyEdgeToEdge()
         applyVisualStyle()
         showOverLockScreen()
         alertPlayer = ReminderAlertFactory.create(this)
@@ -98,6 +106,7 @@ class FullScreenReminderActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        isShowing = true
         TaskReminderSessionStore.addListener(sessionListener)
         validateStoredSession()
     }
@@ -136,6 +145,7 @@ class FullScreenReminderActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        isShowing = false
         TaskReminderSessionStore.removeListener(sessionListener)
         alertAllowed = false
         pendingAlertMode = null
@@ -152,12 +162,39 @@ class FullScreenReminderActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun applyEdgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val scroll = findViewById<View>(R.id.reminder_scroll)
+        val baseLeft = scroll.paddingLeft
+        val baseTop = scroll.paddingTop
+        val baseRight = scroll.paddingRight
+        val baseBottom = scroll.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            view.setPadding(
+                baseLeft + bars.left,
+                baseTop + bars.top,
+                baseRight + bars.right,
+                baseBottom + bars.bottom,
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(scroll)
+    }
+
     private fun applyVisualStyle() {
-        val style = ReminderStylePreferences.load(this)
-        window.setBackgroundDrawableResource(style.backgroundRes)
-        findViewById<View>(R.id.reminder_screen).setBackgroundResource(style.backgroundRes)
+        val now = LocalDateTime.now(TaskDateRules.zoneId)
+        val selection = ReminderSceneResolver.resolve(this, now)
+        val scene = selection.scene
+        findViewById<ReminderSceneView>(R.id.reminder_scene).setScene(
+            selection,
+            seed = now.dayOfYear * 31 + now.hour,
+        )
+        window.setBackgroundDrawable(ColorDrawable(scene.skyTop))
         val density = resources.displayMetrics.density
-        val accent = style.accentColor
+        val accent = scene.accentColor
         findViewById<View>(R.id.reminder_badge).background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 100f * density
@@ -175,19 +212,33 @@ class FullScreenReminderActivity : AppCompatActivity() {
             setColor(accent)
         }
         findViewById<TextClock>(R.id.reminder_clock).apply {
-            typeface = Typeface.create(style.clockFontFamily, Typeface.NORMAL)
-            setTextColor(style.clockColor)
+            typeface = Typeface.create(scene.clockFontFamily, Typeface.NORMAL)
+            setTextColor(scene.clockColor)
+        }
+        val dateText = now.toLocalDate().format(
+            DateTimeFormatter.ofPattern("M月d日 EEE", Locale.CHINA),
+        )
+        findViewById<TextView>(R.id.reminder_date).apply {
+            text = getString(R.string.reminder_date_scene, dateText, getString(scene.titleRes))
+            setTextColor(withAlpha(Color.WHITE, 0.78f))
         }
         findViewById<MaterialButton>(R.id.reminder_open).apply {
             backgroundTintList = ColorStateList.valueOf(accent)
-            setTextColor(style.onAccentColor)
-            iconTint = ColorStateList.valueOf(style.onAccentColor)
+            setTextColor(scene.onAccentColor)
+            iconTint = ColorStateList.valueOf(scene.onAccentColor)
         }
         findViewById<ImageView>(R.id.swipe_dismiss_icon).imageTintList =
-            ColorStateList.valueOf(style.dismissColor)
+            ColorStateList.valueOf(scene.dismissColor)
         findViewById<ImageView>(R.id.swipe_snooze_icon).imageTintList =
             ColorStateList.valueOf(accent)
     }
+
+    private fun withAlpha(color: Int, alpha: Float): Int = Color.argb(
+        (alpha.coerceIn(0f, 1f) * 255f).toInt(),
+        Color.red(color),
+        Color.green(color),
+        Color.blue(color),
+    )
 
     private fun showOverLockScreen() {
         setShowWhenLocked(true)
@@ -679,6 +730,9 @@ class FullScreenReminderActivity : AppCompatActivity() {
     }
 
     companion object {
+        /** 供提醒接收器判断解锁状态下直接拉起的全屏界面是否真的显示成功。 */
+        @Volatile
+        internal var isShowing = false
         const val EXTRA_TOKEN = "task_reminder_fullscreen_token"
         const val EXTRA_OPEN_TASK = "task_reminder_fullscreen_open_task"
         const val EXTRA_SNOOZE_ONLY = "task_reminder_fullscreen_snooze_only"

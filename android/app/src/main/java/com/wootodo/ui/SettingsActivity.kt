@@ -4,16 +4,21 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.wootodo.BuildConfig
@@ -24,9 +29,10 @@ import com.wootodo.domain.TaskDateRules
 import com.wootodo.reminder.ReminderPreferences
 import com.wootodo.reminder.ReminderScheduler
 import com.wootodo.reminder.ReminderSettings
+import com.wootodo.reminder.ReminderSceneCatalog
+import com.wootodo.reminder.ReminderScenePreferences
 import com.wootodo.reminder.ReminderSoundPreferences
-import com.wootodo.reminder.ReminderStylePreferences
-import com.wootodo.reminder.ReminderVisualStyle
+import com.wootodo.reminder.ReminderWeatherRepository
 import com.wootodo.update.AppUpdatePreferences
 import com.wootodo.widget.TodayWidgetPreferences
 import com.wootodo.widget.TodayWidgetUpdater
@@ -44,23 +50,48 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var ringtoneSummary: TextView
     private lateinit var styleOptions: LinearLayout
     private lateinit var updateSummary: TextView
+    private lateinit var overlayNotice: TextView
     private var planningHour = 23
     private var planningMinute = 10
+
+    private val ringtonePicker = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == RESULT_OK) renderRingtoneSummary()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
         applySystemBarInsets(findViewById(R.id.settings_root))
         findViewById<View>(R.id.settings_back).setOnClickListener { finish() }
+        overlayNotice = findViewById(R.id.settings_overlay_notice)
+        overlayNotice.setOnClickListener { openOverlaySettings() }
         setupPlanningReminder()
         setupRingtone()
-        setupStyleOptions()
+        setupSceneOptions()
         setupNavigationRows()
+        ReminderWeatherRepository.refreshAsync(this)
     }
 
     override fun onResume() {
         super.onResume()
         renderUpdateSummary()
+        renderOverlayNotice()
+    }
+
+    private fun renderOverlayNotice() {
+        overlayNotice.isVisible = !Settings.canDrawOverlays(this)
+    }
+
+    private fun openOverlaySettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName"),
+        )
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, R.string.settings_overlay_open_failed, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun setupPlanningReminder() {
@@ -110,7 +141,7 @@ class SettingsActivity : AppCompatActivity() {
         ringtoneSummary = findViewById(R.id.settings_ringtone_summary)
         renderRingtoneSummary()
         findViewById<View>(R.id.settings_ringtone_row).setOnClickListener {
-            ReminderRingtoneDialog.show(this) { renderRingtoneSummary() }
+            ringtonePicker.launch(Intent(this, ReminderRingtoneActivity::class.java))
         }
     }
 
@@ -118,98 +149,129 @@ class SettingsActivity : AppCompatActivity() {
         ringtoneSummary.text = ReminderSoundPreferences.displayName(this)
     }
 
-    private fun setupStyleOptions() {
+    private fun setupSceneOptions() {
         styleOptions = findViewById(R.id.settings_style_options)
-        renderStyleOptions()
+        renderSceneOptions()
     }
 
-    private fun renderStyleOptions() {
+    private fun renderSceneOptions() {
         styleOptions.removeAllViews()
-        val selected = ReminderStylePreferences.load(this)
-        val density = resources.displayMetrics.density
+        val fixed = ReminderScenePreferences.fixedScene(this)
+        addSceneOption(
+            title = getString(R.string.reminder_scene_auto),
+            description = getString(R.string.reminder_scene_auto_desc),
+            swatchColors = intArrayOf(
+                ReminderSceneCatalog.DAWN.skyTop,
+                ReminderSceneCatalog.SUNSET.glowColor,
+                ReminderSceneCatalog.NIGHT.glowColor,
+            ),
+            selected = fixed == null,
+        ) {
+            ReminderScenePreferences.save(this, null)
+            renderSceneOptions()
+        }
+        ReminderSceneCatalog.scenes.forEach { scene ->
+            addSceneDivider()
+            addSceneOption(
+                title = getString(scene.titleRes),
+                description = getString(scene.descriptionRes),
+                swatchColors = intArrayOf(scene.swatchStart, scene.swatchEnd),
+                selected = fixed?.key == scene.key,
+            ) {
+                ReminderScenePreferences.save(this, scene.key)
+                renderSceneOptions()
+            }
+        }
+    }
+
+    private fun addSceneDivider() {
+        styleOptions.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (1 * density()).toInt(),
+            )
+            setBackgroundColor(ContextCompat.getColor(this@SettingsActivity, R.color.line))
+        })
+    }
+
+    private fun addSceneOption(
+        title: String,
+        description: String,
+        swatchColors: IntArray,
+        selected: Boolean,
+        onClick: () -> Unit,
+    ) {
+        val density = density()
         val primary = ContextCompat.getColor(this, R.color.primary)
         val line = ContextCompat.getColor(this, R.color.line)
         val titleColor = ContextCompat.getColor(this, R.color.task_text)
         val mutedColor = ContextCompat.getColor(this, R.color.muted)
         val selectable = TypedValue()
         theme.resolveAttribute(android.R.attr.selectableItemBackground, selectable, true)
-        ReminderVisualStyle.entries.forEachIndexed { index, style ->
-            if (index > 0) {
-                styleOptions.addView(View(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        (1 * density).toInt(),
-                    )
-                    setBackgroundColor(line)
-                })
-            }
-            val isSelected = style == selected
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = (64 * density).toInt()
-                isClickable = true
-                isFocusable = true
-                setBackgroundResource(selectable.resourceId)
-                setPadding(0, (8 * density).toInt(), 0, (8 * density).toInt())
-            }
-            val swatch = View(this).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    (40 * density).toInt(),
-                    (40 * density).toInt(),
-                )
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(style.swatchStartColor, style.swatchEndColor),
-                ).apply {
-                    shape = GradientDrawable.OVAL
-                    setStroke(
-                        ((if (isSelected) 2f else 1f) * density).toInt(),
-                        if (isSelected) primary else line,
-                    )
-                }
-            }
-            val texts = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    1f,
-                )
-                setPadding((14 * density).toInt(), 0, (8 * density).toInt(), 0)
-            }
-            texts.addView(TextView(this).apply {
-                text = getString(style.titleRes)
-                setTextColor(if (isSelected) primary else titleColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                setTypeface(typeface, Typeface.BOLD)
-            })
-            texts.addView(TextView(this).apply {
-                text = getString(style.descriptionRes)
-                setTextColor(mutedColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setPadding(0, (2 * density).toInt(), 0, 0)
-            })
-            val check = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    (24 * density).toInt(),
-                    (24 * density).toInt(),
-                )
-                setImageResource(R.drawable.ic_notification)
-                imageTintList = ColorStateList.valueOf(primary)
-                visibility = if (isSelected) View.VISIBLE else View.INVISIBLE
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            row.addView(swatch)
-            row.addView(texts)
-            row.addView(check)
-            row.setOnClickListener {
-                ReminderStylePreferences.save(this, style)
-                renderStyleOptions()
-            }
-            styleOptions.addView(row)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = (64 * density).toInt()
+            isClickable = true
+            isFocusable = true
+            setBackgroundResource(selectable.resourceId)
+            setPadding(0, (8 * density).toInt(), 0, (8 * density).toInt())
         }
+        val swatch = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (40 * density).toInt(),
+                (40 * density).toInt(),
+            )
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                swatchColors,
+            ).apply {
+                shape = GradientDrawable.OVAL
+                setStroke(
+                    ((if (selected) 2f else 1f) * density).toInt(),
+                    if (selected) primary else line,
+                )
+            }
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f,
+            )
+            setPadding((14 * density).toInt(), 0, (8 * density).toInt(), 0)
+        }
+        texts.addView(TextView(this).apply {
+            text = title
+            setTextColor(if (selected) primary else titleColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        texts.addView(TextView(this).apply {
+            text = description
+            setTextColor(mutedColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, (2 * density).toInt(), 0, 0)
+        })
+        val check = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (24 * density).toInt(),
+                (24 * density).toInt(),
+            )
+            setImageResource(R.drawable.ic_notification)
+            imageTintList = ColorStateList.valueOf(primary)
+            visibility = if (selected) View.VISIBLE else View.INVISIBLE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        row.addView(swatch)
+        row.addView(texts)
+        row.addView(check)
+        row.setOnClickListener { onClick() }
+        styleOptions.addView(row)
     }
+
+    private fun density(): Float = resources.displayMetrics.density
 
     private fun setupNavigationRows() {
         updateSummary = findViewById(R.id.settings_update_summary)

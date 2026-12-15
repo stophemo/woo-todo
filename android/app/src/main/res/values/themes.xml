@@ -24,7 +24,7 @@
     </style>
 
     <style name="Theme.WooTodo.FullScreenReminder" parent="Theme.WooTodo">
-        <item name="android:windowBackground">@drawable/bg_reminder_screen</item>
+        <item name="android:windowBackground">@color/ink</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">false</item>

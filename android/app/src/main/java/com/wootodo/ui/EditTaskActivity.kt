@@ -414,6 +414,7 @@ class EditTaskActivity : AppCompatActivity() {
         reminderSoundSwitch.setOnCheckedChangeListener { _, checked ->
             if (updatingControls) return@setOnCheckedChangeListener
             reminderSound = checked
+            reminderRingtoneRow.isVisible = checked
             updateReminderSummary()
         }
         reminderVibrateSwitch.setOnCheckedChangeListener { _, checked ->
@@ -923,6 +924,7 @@ class EditTaskActivity : AppCompatActivity() {
         reminderLeadInput.isEnabled = isEditable
         reminderSoundSwitch.isEnabled = isEditable
         reminderVibrateSwitch.isEnabled = isEditable
+        reminderRingtoneRow.isVisible = reminderSound
         reminderRingtoneRow.isEnabled = isEditable
         reminderRingtoneName.text = ReminderSoundPreferences.displayName(this)
         updateReminderSummary()

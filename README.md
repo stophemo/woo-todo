@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://woo-todo.vercel.app/">产品主页</a> ·
-  <a href="https://github.com/stophemo/woo-todo/releases/tag/v0.2.41">下载 v0.2.41</a> ·
+  <a href="https://github.com/stophemo/woo-todo/releases/tag/v0.2.42">下载 v0.2.42</a> ·
   <a href="#装好以后从这里开始">安装指南</a> ·
   <a href="https://github.com/stophemo/woo-todo/issues">反馈问题</a>
 </p>
@@ -86,19 +86,19 @@ macOS 的“设置 → 提醒”和 Android 的“设置 → 晚间任务提醒�
 
 ## 现在可以在哪里用
 
-当前稳定版是 [`v0.2.41`](https://github.com/stophemo/woo-todo/releases/tag/v0.2.41)，只提供 macOS 与 Android 两个正式版本。下表描述当前发布版。
+当前稳定版是 [`v0.2.42`](https://github.com/stophemo/woo-todo/releases/tag/v0.2.42)，只提供 macOS 与 Android 两个正式版本。下表描述当前发布版。
 
 | 平台 | 最适合的场景 | 状态 |
 | --- | --- | --- |
-| macOS 15+、Apple Silicon | 桌面层任务小组件、悬浮任务板、独立主窗口与设置、最近删除恢复、统计与本机数据清理 | `v0.2.41` 正式版 |
-| Android 13+ | 统一任务列表、最近删除恢复、任务提醒、全屏提醒与旧系统闹钟兼容、今日 Widget、统计与应用内更新 | `v0.2.41` 正式版 |
+| macOS 15+、Apple Silicon | 桌面层任务小组件、悬浮任务板、独立主窗口与设置、最近删除恢复、统计与本机数据清理 | `v0.2.42` 正式版 |
+| Android 13+ | 统一任务列表、最近删除恢复、任务提醒、全屏提醒与旧系统闹钟兼容、今日 Widget、统计与应用内更新 | `v0.2.42` 正式版 |
 
-## 下载 v0.2.41
+## 下载 v0.2.42
 
 | 平台 | 发布文件 | 使用提示 |
 | --- | --- | --- |
-| macOS | [Woo-Todo-v0.2.41-macos-arm64.dmg](https://github.com/stophemo/woo-todo/releases/download/v0.2.41/Woo-Todo-v0.2.41-macos-arm64.dmg) | 打开 DMG，把 `Woo Todo.app` 拖到“应用程序”。首次打开可能被 Gatekeeper 拦截，见下方安装说明。 |
-| Android | [Woo-Todo-v0.2.41-android.apk](https://github.com/stophemo/woo-todo/releases/download/v0.2.41/Woo-Todo-v0.2.41-android.apk) | 从系统文件管理器打开并允许本次来源安装。正式 APK 使用项目长期 Release 签名，可直接覆盖升级。 |
+| macOS | [Woo-Todo-v0.2.42-macos-arm64.dmg](https://github.com/stophemo/woo-todo/releases/download/v0.2.42/Woo-Todo-v0.2.42-macos-arm64.dmg) | 打开 DMG，把 `Woo Todo.app` 拖到“应用程序”。首次打开可能被 Gatekeeper 拦截，见下方安装说明。 |
+| Android | [Woo-Todo-v0.2.42-android.apk](https://github.com/stophemo/woo-todo/releases/download/v0.2.42/Woo-Todo-v0.2.42-android.apk) | 从系统文件管理器打开并允许本次来源安装。正式 APK 使用项目长期 Release 签名，可直接覆盖升级。 |
 
 ### macOS 安装说明
 
@@ -121,7 +121,7 @@ open "/Applications/Woo Todo.app"
 
 ## 装好以后，从这里开始
 
-以下是当前版本 `v0.2.41` 的安装后教程。
+以下是当前版本 `v0.2.42` 的安装后教程。
 
 ### macOS
 

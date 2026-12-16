@@ -290,6 +290,30 @@ class EditTaskActivityInstrumentedTest {
     }
 
     @Test
+    fun `关闭响铃时隐藏铃声入口`() {
+        val title = "铃声入口"
+        val scenario = launch(null)
+        try {
+            awaitReady(scenario)
+            onView(withId(R.id.title_input)).perform(replaceText(title))
+            setSwitch(scenario, R.id.reminder_switch, true)
+            scenario.onActivity { activity ->
+                assertTrue(activity.findViewById<View>(R.id.reminder_ringtone_row).isVisible)
+            }
+            setSwitch(scenario, R.id.reminder_sound_switch, false)
+            scenario.onActivity { activity ->
+                assertFalse(activity.findViewById<View>(R.id.reminder_ringtone_row).isVisible)
+            }
+            setSwitch(scenario, R.id.reminder_sound_switch, true)
+            scenario.onActivity { activity ->
+                assertTrue(activity.findViewById<View>(R.id.reminder_ringtone_row).isVisible)
+            }
+        } finally {
+            scenario.close()
+        }
+    }
+
+    @Test
     fun `响铃与震动独立选择并在旋转后保留`() {
         val title = "只响铃"
         val scenario = launch(null)
